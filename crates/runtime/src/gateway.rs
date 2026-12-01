@@ -509,8 +509,10 @@ unsafe fn run_detour(
    if QUEUED.swap(false, Ordering::AcqRel) {
       flush(gateway, store, ctx, event.rest);
    }
-   // SAFETY: name and data are borrowed strings that outlive the call.
-   let (name, data) = unsafe { (text(event.name), text(event.data)) };
+   // SAFETY: name is a borrowed string that outlives the call.
+   let name = unsafe { text(event.name) };
+   // SAFETY: data is a borrowed string that outlives the call.
+   let data = || unsafe { text(event.data) };
    let Some((id, name)) = name.and_then(|name| Some((gateway.registry.id(name)?, name))) else {
       if let Some(fallback) = fallback {
          log::warn!("gateway event without a registry entry, forwarding to original handler");
@@ -520,16 +522,21 @@ unsafe fn run_detour(
       log::error!("gateway event without a registry entry, dropped");
       return HandlerResult::ok(gateway.ok);
    };
-   crate::remote::record(&crate::remote::Trace::Gateway {
-      event: name,
-      bytes: data.map_or(0, str::len),
-   });
+   if crate::remote::enabled() {
+      crate::remote::record(&crate::remote::Trace::Gateway {
+         event: name,
+         bytes: data().map_or(0, str::len),
+      });
+   }
    let original = fallback.unwrap_or_else(|| gateway.original(id));
    // SAFETY: forwarded to the hooked handler unchanged or with replaced data.
    let call = |event: &GatewayEvent| unsafe { original(store, event, ctx) };
 
    let listened = gateway.hooked[id.index()].load(Ordering::Acquire) != 0;
-   let (true, Some(state), Some(data), false) = (listened, STATE.get(), data, IN_JS.get()) else {
+   let (true, Some(state), false) = (listened, STATE.get(), IN_JS.get()) else {
+      return call(event);
+   };
+   let Some(data) = data() else {
       return call(event);
    };
    HANDLING.set(Some(Handling {
