@@ -267,7 +267,9 @@ pub mod writer {
    /// Locates the writer using the warm arm64 reference index during startup.
    #[cfg(arm64_desktop)]
    pub fn install(image: &phoenix_hook::image::Image<'_>) {
-      match phoenix_sigs::macos::message_writer(image) {
+      match crate::located::get("macos::message_writer", || {
+         phoenix_sigs::macos::message_writer(image)
+      }) {
          Ok(found) => {
             // SAFETY: shape-checked by `sigs`, with these Rust-ABI
             // signatures, which arm64 passes like the C ABI.

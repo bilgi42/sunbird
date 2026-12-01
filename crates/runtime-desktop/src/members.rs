@@ -524,11 +524,13 @@ mod arm64 {
 
    /// Hooks the member name closure and the DM row's name child on arm64.
    pub fn install(image: &Image<'static>) {
-      match phoenix_sigs::macos::member_row(image) {
+      match crate::located::get("macos::member_row", || {
+         phoenix_sigs::macos::member_row(image)
+      }) {
          Ok(row) => install_member(image, row),
          Err(err) => log::warn!("desktop members: {err}, skipping"),
       }
-      match phoenix_sigs::macos::dm_row(image) {
+      match crate::located::get("macos::dm_row", || phoenix_sigs::macos::dm_row(image)) {
          Ok(row) => install_dm(image, row),
          Err(err) => log::warn!("desktop members: {err}, skipping the DM list"),
       }

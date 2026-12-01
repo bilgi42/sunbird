@@ -569,7 +569,9 @@ pub mod arm64 {
    }
 
    pub fn install(image: &Image<'static>) {
-      let header = match phoenix_sigs::macos::message_header(image) {
+      let header = match crate::located::get("macos::message_header", || {
+         phoenix_sigs::macos::message_header(image)
+      }) {
          Ok(header) => header,
          Err(err) => {
             log::warn!("desktop headers: {err}, skipping");

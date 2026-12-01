@@ -1983,7 +1983,9 @@ fn set_dismiss(found: &Dismiss, interactivity: usize) {
 /// `mouse_down` so `rowDoubleTap` keeps working.
 #[cfg(arm64_desktop)]
 fn install_mouse_down_fallback(image: &Image<'static>, div: &desktop::DivLayout) {
-   match phoenix_sigs::macos::mouse_down(image, div) {
+   match crate::located::get("macos::mouse_down", || {
+      phoenix_sigs::macos::mouse_down(image, div)
+   }) {
       Ok(found) => {
          set_dismiss(&found, div.interactivity);
          log::info!("desktop mouse_down: resolved {found:x?}");
@@ -2007,7 +2009,9 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    let located = if crate::X86_CODE {
       crate::located::MODAL.get(ix)
    } else {
-      phoenix_sigs::macos::modal(image, div_into_any, &gpui_layout.div)
+      crate::located::get("macos::modal", || {
+         phoenix_sigs::macos::modal(image, div_into_any, &gpui_layout.div)
+      })
    };
    let found = match located {
       Ok(m) => m,
@@ -2053,7 +2057,9 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    let tf = if crate::X86_CODE {
       crate::located::TEXT_FIELDS.get(ix)
    } else {
-      phoenix_sigs::macos::text_fields(image)
+      crate::located::get("macos::text_fields", || {
+         phoenix_sigs::macos::text_fields(image)
+      })
    };
    match tf {
       Ok(tf) => {
@@ -2142,7 +2148,9 @@ fn install_settings_layer(image: &Image<'static>) {
    let located = if crate::X86_CODE {
       crate::located::get("desktop::settings_layer", || desktop::settings_layer(image))
    } else {
-      phoenix_sigs::macos::settings_layer(image)
+      crate::located::get("macos::settings_layer", || {
+         phoenix_sigs::macos::settings_layer(image)
+      })
    };
    let func = match located {
       Ok(func) => func,
@@ -2170,7 +2178,9 @@ fn install_transitions(image: &Image<'static>, ix: &crate::located::LazyIndex<'_
    let anim = if crate::X86_CODE {
       crate::located::ANIMATION_FRAME.get(ix)
    } else {
-      phoenix_sigs::macos::animation_frame(image)
+      crate::located::get("macos::animation_frame", || {
+         phoenix_sigs::macos::animation_frame(image)
+      })
    };
    match anim {
       Ok(addr) => {
@@ -2184,7 +2194,9 @@ fn install_transitions(image: &Image<'static>, ix: &crate::located::LazyIndex<'_
    }
 
    if !crate::X86_CODE {
-      match phoenix_sigs::macos::scale_fade(image) {
+      match crate::located::get("macos::scale_fade", || {
+         phoenix_sigs::macos::scale_fade(image)
+      }) {
          Ok(sf) => {
             match sret_wrap(sf.into_any) {
                Ok(into_any) => {

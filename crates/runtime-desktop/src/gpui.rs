@@ -687,7 +687,9 @@ fn arm64_builders(
    ix: &crate::located::LazyIndex<'_>,
 ) -> Result<(desktop::Gpui, GpuiLayout, usize), String> {
    let gpui = crate::located::get("locate::gpui::gpui", || locate::gpui::gpui(ix))?;
-   let layout = phoenix_sigs::macos::gpui_layouts(image, &gpui)?;
+   let layout = crate::located::get("macos::gpui_layouts", || {
+      phoenix_sigs::macos::gpui_layouts(image, &gpui)
+   })?;
    let raw = gpui.div_into_any;
    let thunk = |addr: usize| {
       phoenix_hook::image::sret_caller(addr).ok_or_else(|| "no memory for a thunk".to_owned())
@@ -1627,7 +1629,9 @@ pub fn locate_svg(image: &Image<'static>) {
 
 #[cfg(arm64_desktop)]
 fn arm64_svg_builders(image: &Image<'_>) -> Result<desktop::SvgBuilders, String> {
-   let svg = phoenix_sigs::macos::svg_builders(image)?;
+   let svg = crate::located::get("macos::svg_builders", || {
+      phoenix_sigs::macos::svg_builders(image)
+   })?;
    let thunk = |addr: usize| {
       phoenix_hook::image::sret_caller(addr)
          .ok_or_else(|| "no memory for an Svg thunk".to_owned())

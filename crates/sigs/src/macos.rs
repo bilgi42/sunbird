@@ -909,7 +909,7 @@ pub fn style_fields(image: &Image<'_>) -> Found<HashMap<String, usize>> {
 /// What `phoenix.ui.addMessageAction` needs from `MessageContextMenu` on
 /// arm64: the builder, where its input holds the message and channel ids,
 /// and the `MenuItem` constructors its items are made with.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct MessageMenu {
    /// `fn(x0 input, x1 cx, x2..x5, d0) -> Vec<MenuItem>` through `x8`.
    pub build_fn:          usize,
@@ -1297,7 +1297,7 @@ fn loaded(insns: &[(usize, Insn)]) -> Vec<Option<(u8, usize)>> {
 
 /// `<Message as Serialize>::serialize` into a `serde_json` writer, and the
 /// allocator's free for the bytes it writes.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct MessageWriter {
    /// `fn(x0 &Message, x1 &mut Serializer<&mut Vec<u8>>) -> x0
    /// Option<Box<Error>>`.
@@ -1958,7 +1958,7 @@ fn arm64_start_send_ok_tag(code: &[(usize, Insn)]) -> Option<u64> {
 }
 
 /// The arm64 branch that skips building the composer's Nitro gift button.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ComposerGift {
    pub site:   usize,
    pub shown:  u32,
@@ -2741,7 +2741,7 @@ fn feeds_child_node(image: &Image<'_>, builder: usize, producer: usize, child_no
 /// adds the member's name (plain or styled) to `row`, returning the row `Div`
 /// before subsequent closures append bot/clan badges. `*(env + env_user_id)` is
 /// `*const u64` pointing to the member's user id.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct MemberRow {
    pub func:         usize,
    pub name_closure: usize,

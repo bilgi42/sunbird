@@ -519,8 +519,10 @@ fn close_enforced(image: &Image<'static>, ix: &located::LazyIndex<'_>) {
       phoenix_sigs::locate::elf_access_enforced(ix).map(|func| func.start)
    });
    #[cfg(not(target_os = "linux"))]
-   let enforced = phoenix_sigs::macos::access_read(image)
-      .and_then(|read| phoenix_sigs::macos::access_enforced(image, read));
+   let enforced = located::get("macos::access_enforced", || {
+      phoenix_sigs::macos::access_read(image)
+         .and_then(|read| phoenix_sigs::macos::access_enforced(image, read))
+   });
    // SAFETY: as for the access function in `open_access_gate`.
    match enforced.map(|at| unsafe { image.write_code(at, &phoenix_sigs::macos::NOT_ENFORCED) }) {
       Ok(Ok(())) => log::info!("access gate: not enforced, message alerts are on"),
@@ -534,7 +536,9 @@ fn close_enforced(image: &Image<'static>, ix: &located::LazyIndex<'_>) {
 /// `LIBDISCORD_MAC_PAGES_OVER_FRAME`).
 #[cfg(target_os = "macos")]
 fn keep_pages_over_frame(image: &Image<'static>) {
-   let func = match phoenix_sigs::macos::pages_under_frame(image) {
+   let func = match located::get("macos::pages_under_frame", || {
+      phoenix_sigs::macos::pages_under_frame(image)
+   }) {
       Ok(func) => func,
       Err(err) => {
          log::warn!("webview pages_under_frame: {err}, leaving it");

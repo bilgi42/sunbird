@@ -965,7 +965,9 @@ mod arm64 {
    }
 
    pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
-      let menu = match phoenix_sigs::macos::message_context_menu(image) {
+      let menu = match crate::located::get("macos::message_context_menu", || {
+         phoenix_sigs::macos::message_context_menu(image)
+      }) {
          Ok(menu) => menu,
          Err(err) => {
             log::warn!("desktop context menu: {err}, skipping");

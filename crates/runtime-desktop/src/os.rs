@@ -345,9 +345,13 @@ mod linux {
    /// drivers and freeze the clip.
    fn skip_va_scaler(image: &Image<'static>) {
       let skip = if crate::X86_CODE {
-         desktop::va_scaler_lookup(image)
+         crate::located::get("desktop::va_scaler_lookup", || {
+            desktop::va_scaler_lookup(image)
+         })
       } else {
-         phoenix_sigs::macos::va_scaler_lookup(image)
+         crate::located::get("macos::va_scaler_lookup", || {
+            phoenix_sigs::macos::va_scaler_lookup(image)
+         })
       };
       let skip = match skip {
          Ok(skip) => skip,
@@ -724,7 +728,9 @@ mod macos {
       fn install(image: &Image<'static>, _ix: &crate::located::LazyIndex<'_>) {
          const SCRIPT: &[u8] = br#"while kill -0 $0 2>&-;do sleep .2;done;/usr/bin/open -n "${SUNBIRD:-$1}";rm -rf "$2""#;
 
-         let at = match phoenix_sigs::macos::relaunch_script(image) {
+         let at = match crate::located::get("macos::relaunch_script", || {
+            phoenix_sigs::macos::relaunch_script(image)
+         }) {
             Ok(at) => at,
             Err(err) => {
                log::warn!("relaunch: {err}, an update restarts without Sunbird");

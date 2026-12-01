@@ -474,7 +474,9 @@ pub fn install(image: &Image<'static>) {
    let found = if crate::X86_CODE {
       crate::located::get("http::transport", || DesktopHttpTransport::locate(image))
    } else {
-      phoenix_sigs::macos::http_transport(image)
+      crate::located::get("macos::http_transport", || {
+         phoenix_sigs::macos::http_transport(image)
+      })
    };
    let mut found = match found {
       Ok(found) => found,
@@ -487,7 +489,9 @@ pub fn install(image: &Image<'static>) {
       && found.host_alloc.is_none()
       && let Some(alloc_or_oom) = crate::gpui::alloc_or_oom_addr()
    {
-      match phoenix_sigs::macos::host_allocator(image, alloc_or_oom) {
+      match crate::located::get("macos::host_allocator", || {
+         phoenix_sigs::macos::host_allocator(image, alloc_or_oom)
+      }) {
          Ok((alloc, dealloc)) => {
             found.host_alloc = Some(alloc);
             found.host_dealloc = Some(dealloc);

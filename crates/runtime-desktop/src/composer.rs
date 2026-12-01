@@ -43,7 +43,9 @@ pub fn install(image: &Image<'static>) {
          Err(err) => log::warn!("composer gift: {err}, the gift button stays"),
       }
    } else {
-      match phoenix_sigs::macos::composer_gift(image) {
+      match crate::located::get("macos::composer_gift", || {
+         phoenix_sigs::macos::composer_gift(image)
+      }) {
          Ok(gift) => {
             let _ = GIFT.set(Patch {
                site:   gift.site,

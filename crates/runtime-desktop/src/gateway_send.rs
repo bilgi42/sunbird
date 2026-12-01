@@ -91,7 +91,9 @@ pub fn install(image: &Image<'static>) {
    let located = if crate::X86_CODE {
       crate::located::get("gateway_send::send", || DesktopGatewaySend::locate(image))
    } else {
-      phoenix_sigs::macos::gateway_send(image)
+      crate::located::get("macos::gateway_send", || {
+         phoenix_sigs::macos::gateway_send(image)
+      })
    };
    let found = match located {
       Ok(found) => found,
@@ -104,7 +106,9 @@ pub fn install(image: &Image<'static>) {
    let recv = if crate::X86_CODE {
       crate::located::get("gateway_send::recv", || DesktopGatewayRecv::locate(image))
    } else {
-      phoenix_sigs::macos::gateway_recv(image)
+      crate::located::get("macos::gateway_recv", || {
+         phoenix_sigs::macos::gateway_recv(image)
+      })
    };
 
    let (start_send_addr, detour_addr) = if crate::X86_CODE {

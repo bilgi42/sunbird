@@ -3091,7 +3091,7 @@ pub fn modal(image: &Image<'_>, div_into_any: usize, div: &DivLayout) -> Found<M
 
 /// The branch that skips looking up `vapostproc` for a clip pipeline, and the
 /// bytes that make it unconditional.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct VaScalerSkip {
    pub at:    usize,
    /// The first `len` bytes are written.
@@ -4016,7 +4016,7 @@ pub fn settings_layer(image: &Image<'_>) -> Found<usize> {
 
 /// Decoded layout of `mana_gpui::components::motion::effects::ScaleFade` and
 /// its `ElementId` field.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct ScaleFadeLayout {
    pub size:               usize,
    pub child:              usize,
@@ -4035,7 +4035,7 @@ pub struct ScaleFadeLayout {
 
 /// Discord's `ScaleFade::into_any_element`, its `Location` static, and its
 /// decoded struct layout.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct ScaleFade {
    pub into_any:   usize,
    /// `None` where `into_any` takes no `Location` (Linux arm64).
