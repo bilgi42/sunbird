@@ -3,7 +3,17 @@
 //! install updates in place. v3 only, since v1 and v2 would need the old
 //! private key, so Android 9+.
 
-use std::borrow::Cow;
+use std::{
+   borrow::Cow,
+   mem,
+   num::NonZero,
+   panic,
+   sync::atomic::{
+      AtomicUsize,
+      Ordering,
+   },
+   thread,
+};
 
 use rsa::{
    RsaPrivateKey,
@@ -71,6 +81,15 @@ impl Hash {
          Self::Sha512 => run::<Sha512>(parts),
       }
    }
+
+   /// The digest of one chunk, given as the slices of the parts it spans.
+   fn chunk(self, slices: &[&[u8]]) -> Result<Vec<u8>, Error> {
+      let size = le32(slices.iter().map(|slice| slice.len()).sum())?;
+      let parts = [&[0xA5][..], &size]
+         .into_iter()
+         .chain(slices.iter().copied());
+      Ok(self.digest(&parts.collect::<Vec<_>>()))
+   }
 }
 
 /// Signs `archive`: the signing block goes in front of the central directory
@@ -94,11 +113,12 @@ pub fn sign(archive: &mut Archive<'_>) -> Result<(), Error> {
    let (entries, rest) = archive.parts.split_at(directory);
    let mut chunks = Vec::new();
    for section in [entries, &rest[..1], &rest[1..]] {
-      digest_section(hash, section, &mut chunks)?;
+      split_section(section, &mut chunks);
    }
-   let count = le32(chunks.len())?;
+   let digests = digest_chunks(hash, &chunks)?;
+   let count = le32(digests.len())?;
    let mut top = vec![&[0x5A][..], &count];
-   top.extend(chunks.iter().map(Vec::as_slice));
+   top.extend(digests.iter().map(Vec::as_slice));
    let digest = hash.digest(&top);
 
    let algorithm = hash.algorithm().to_le_bytes();
@@ -145,40 +165,66 @@ pub fn sign(archive: &mut Archive<'_>) -> Result<(), Error> {
    Ok(())
 }
 
-/// Digests of the 1 MiB chunks of one section, which may span parts but never
-/// another section.
-fn digest_section(
-   hash: Hash,
-   parts: &[Cow<'_, [u8]>],
-   out: &mut Vec<Vec<u8>>,
-) -> Result<(), Error> {
-   let chunk = |out: &mut Vec<Vec<u8>>, bytes: &[u8]| -> Result<(), Error> {
-      out.push(hash.digest(&[&[0xA5], &le32(bytes.len())?, bytes]));
-      Ok(())
-   };
-   let mut pending = Vec::with_capacity(CHUNK);
+/// Splits one section into 1 MiB chunks, each the slices of the parts it
+/// spans. A chunk may span parts but never another section.
+fn split_section<'p>(parts: &'p [Cow<'_, [u8]>], out: &mut Vec<Vec<&'p [u8]>>) {
+   let mut chunk = Vec::new();
+   let mut filled = 0;
    for part in parts {
       let mut rest = &part[..];
-      if !pending.is_empty() {
-         let take = rest.len().min(CHUNK - pending.len());
-         pending.extend_from_slice(&rest[..take]);
-         rest = &rest[take..];
-         if pending.len() < CHUNK {
-            continue;
+      while !rest.is_empty() {
+         let (head, tail) = rest.split_at(rest.len().min(CHUNK - filled));
+         chunk.push(head);
+         filled += head.len();
+         rest = tail;
+         if filled == CHUNK {
+            out.push(mem::take(&mut chunk));
+            filled = 0;
          }
-         chunk(out, &pending)?;
-         pending.clear();
       }
-      let (whole, remainder) = rest.as_chunks::<CHUNK>();
-      for piece in whole {
-         chunk(out, piece)?;
+   }
+   if !chunk.is_empty() {
+      out.push(chunk);
+   }
+}
+
+/// The digests of `chunks` in order. Chunks are hashed independently, so on
+/// native targets threads take them one at a time from a shared index.
+fn digest_chunks(hash: Hash, chunks: &[Vec<&[u8]>]) -> Result<Vec<Vec<u8>>, Error> {
+   let threads = if cfg!(target_arch = "wasm32") {
+      1
+   } else {
+      thread::available_parallelism().map_or(1, NonZero::get)
+   };
+   let next = AtomicUsize::new(0);
+   let work = || {
+      let mut done = Vec::new();
+      loop {
+         let index = next.fetch_add(1, Ordering::Relaxed);
+         let Some(chunk) = chunks.get(index) else {
+            return Ok::<_, Error>(done);
+         };
+         done.push((index, hash.chunk(chunk)?));
       }
-      pending.extend_from_slice(remainder);
-   }
-   if !pending.is_empty() {
-      chunk(out, &pending)?;
-   }
-   Ok(())
+   };
+   let mut done = thread::scope(|scope| {
+      // A thread the OS refuses leaves its share to the others, this one
+      // included.
+      let workers = (1..threads.min(chunks.len()))
+         .filter_map(|_| thread::Builder::new().spawn_scoped(scope, work).ok())
+         .collect::<Vec<_>>();
+      let mut done = work()?;
+      for worker in workers {
+         done.extend(
+            worker
+               .join()
+               .unwrap_or_else(|panic| panic::resume_unwind(panic))?,
+         );
+      }
+      Ok::<_, Error>(done)
+   })?;
+   done.sort_unstable_by_key(|&(index, _)| index);
+   Ok(done.into_iter().map(|(_, digest)| digest).collect())
 }
 
 /// `bytes` behind its u32 length.
