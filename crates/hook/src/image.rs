@@ -233,6 +233,12 @@ pub enum Format {
    Pe,
 }
 
+/// Most threads one byte search runs on. `memmem` is bound by memory
+/// bandwidth, which stops paying for more threads past about 8 (measured on
+/// an M5 Pro).
+static SEARCH_THREADS: LazyLock<usize> =
+   LazyLock::new(|| std::thread::available_parallelism().map_or(1, |threads| threads.get().min(8)));
+
 /// [`Image::find_data`]'s results by needle. Locators share anchor strings,
 /// so a cold start would otherwise scan the whole image for one several times.
 #[derive(Default)]
@@ -1633,60 +1639,97 @@ impl Image<'_> {
    }
 
    fn find_in(&self, needle: &[u8], keep: impl Fn(&Segment<'_>) -> bool) -> Vec<usize> {
-      const PARALLEL_THRESHOLD: usize = 16 << 20;
-      const MAX_WORKER_MATCHES: usize = 256;
-      static PARALLEL: LazyLock<bool> = LazyLock::new(|| {
-         std::thread::available_parallelism().is_ok_and(|threads| threads.get() > 1)
-      });
+      const PIECE: usize = 8 << 20;
+      self.find_in_pieces(needle, keep, PIECE)
+   }
+
+   /// [`Image::find_in`] with the kept segments cut into `piece`-byte pieces
+   /// that up to [`SEARCH_THREADS`] threads, one per `piece` bytes kept, take
+   /// in turn. A piece's own matches are the serial scan's unless a match from
+   /// the piece before runs into it, and then that piece is scanned again from
+   /// the match's end, so the result never depends on thread timing.
+   fn find_in_pieces(
+      &self,
+      needle: &[u8],
+      keep: impl Fn(&Segment<'_>) -> bool,
+      piece: usize,
+   ) -> Vec<usize> {
       let finder = &memmem::Finder::new(needle);
+      let segments = self
+         .segments
+         .iter()
+         .filter(|segment| keep(segment))
+         .collect::<Vec<_>>();
+      if needle.is_empty() {
+         return segments
+            .iter()
+            .flat_map(|segment| finder.find_iter(&segment.bytes).map(|at| segment.addr + at))
+            .collect();
+      }
+      let pieces = segments
+         .iter()
+         .enumerate()
+         .flat_map(|(index, segment)| {
+            let len = segment.bytes.len();
+            (0..len)
+               .step_by(piece.max(1))
+               .map(move |start| (index, start, start.saturating_add(piece).min(len)))
+         })
+         .collect::<Vec<_>>();
+      // Every match starting in `from..end` of the piece's segment.
+      let scan = |&(index, _, end): &(usize, usize, usize), from: usize| -> Vec<usize> {
+         let bytes: &[u8] = &segments[index].bytes;
+         let to = (end + needle.len() - 1).min(bytes.len());
+         bytes.get(from..to).map_or_else(Vec::new, |hay| {
+            finder.find_iter(hay).map(|at| from + at).collect()
+         })
+      };
+      let found = pieces
+         .iter()
+         .map(|_| std::sync::OnceLock::new())
+         .collect::<Vec<std::sync::OnceLock<Vec<usize>>>>();
+      let taken = std::sync::atomic::AtomicUsize::new(0);
+      let work = || {
+         loop {
+            let at = taken.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let Some(piece) = pieces.get(at) else {
+               break;
+            };
+            drop(found[at].set(scan(piece, piece.1)));
+         }
+      };
+      let kept = segments
+         .iter()
+         .map(|segment| segment.bytes.len())
+         .sum::<usize>();
+      std::thread::scope(|scope| {
+         for _ in 1..SEARCH_THREADS.min(kept.div_ceil(piece.max(1))) {
+            // A helper that cannot start leaves its share to this thread.
+            drop(std::thread::Builder::new().spawn_scoped(scope, work));
+         }
+         work();
+      });
+
       let mut out = Vec::new();
-      for segment in self.segments.iter().filter(|segment| keep(segment)) {
-         let bytes = segment.bytes.as_ref();
-         let base = segment.addr;
-         if bytes.len() < PARALLEL_THRESHOLD || needle.is_empty() || !*PARALLEL {
-            out.extend(finder.find_iter(bytes).map(|offset| base + offset));
-            continue;
+      let mut next = 0;
+      for (piece, found) in pieces.iter().zip(&found) {
+         let &(index, start, _) = piece;
+         if start == 0 {
+            next = 0;
          }
-
-         let split = bytes.len() / 2;
-         let first = out.len();
-         let mut found = [0; MAX_WORKER_MATCHES];
-         let count = std::thread::scope(|scope| {
-            let slots = &mut found;
-            let worker = std::thread::Builder::new().spawn_scoped(scope, move || {
-               let mut filled = 0;
-               for offset in finder.find_iter(&bytes[split..]) {
-                  *slots.get_mut(filled)? = offset;
-                  filled += 1;
-               }
-               Some(filled)
-            });
-            out.extend(
-               finder
-                  .find_iter(&bytes[..split + needle.len() - 1])
-                  .map(|offset| base + offset),
-            );
-            worker.ok().and_then(|worker| worker.join().ok()).flatten()
-         });
-
-         // A match crossing the split can shift the right half's non-overlapping
-         // matches. Retry from the last left match's end if needed, or if the
-         // fixed-size worker buffer filled before the scan completed.
-         let next = out[first..]
-            .last()
-            .map_or(split, |last| split.max(last - base + needle.len()));
-         if let Some(right) = count
-            .map(|filled| &found[..filled])
-            .filter(|right| right.first().is_none_or(|&offset| split + offset >= next))
-         {
-            out.extend(right.iter().map(|offset| base + split + offset));
-         } else {
-            out.extend(
-               finder
-                  .find_iter(&bytes[next..])
-                  .map(|offset| base + next + offset),
-            );
+         let rescanned;
+         let hits = match found.get() {
+            Some(hits) if hits.first().is_none_or(|&hit| hit >= next) => hits,
+            // Also a piece whose helper panicked.
+            _ => {
+               rescanned = scan(piece, start.max(next));
+               &rescanned
+            },
+         };
+         if let Some(&last) = hits.last() {
+            next = last + needle.len();
          }
+         out.extend(hits.iter().map(|hit| segments[index].addr + hit));
       }
       out
    }
@@ -2084,6 +2127,61 @@ mod tests {
             data_hits:       DataHits::default(),
          };
          assert_eq!(image.find_in(needle, |_| true), expected);
+      }
+   }
+
+   #[test]
+   fn find_in_pieces_matches_serial_across_every_boundary() {
+      // Two-letter text makes self-overlapping needles match across pieces.
+      let mut state = 0x9E37_79B9_u32;
+      let mut text = |len: usize| {
+         (0..len)
+            .map(|_| {
+               state ^= state << 13;
+               state ^= state >> 17;
+               state ^= state << 5;
+               if state.is_multiple_of(3) { b'b' } else { b'a' }
+            })
+            .collect::<Vec<u8>>()
+      };
+      let segments = [(0x1000, 997), (0x9000, 0), (0xA000, 1500), (0xF000, 3)]
+         .into_iter()
+         .map(|(addr, len)| {
+            Segment {
+               addr,
+               bytes: Cow::Owned(text(len)),
+               executable: false,
+               writable: false,
+            }
+         })
+         .collect();
+      let image = Image {
+         path: String::new(),
+         format: Format::MachO,
+         build_id: None,
+         segments,
+         eh_frame_hdr: None,
+         arm_exidx: None,
+         pdata: None,
+         pointer_width: 8,
+         function_starts: None,
+         data_hits: DataHits::default(),
+      };
+      for needle in [&b"a"[..], b"aa", b"aaa", b"abab", b"aabaa", &[b'a'; 20]] {
+         let expected = image
+            .segments
+            .iter()
+            .flat_map(|segment| {
+               memmem::find_iter(&segment.bytes, needle).map(|at| segment.addr + at)
+            })
+            .collect::<Vec<_>>();
+         for piece in [1, 2, 3, 5, 7, 19, 64, 1000, usize::MAX] {
+            assert_eq!(
+               image.find_in_pieces(needle, |_| true, piece),
+               expected,
+               "{needle:?} in {piece}-byte pieces"
+            );
+         }
       }
    }
 
