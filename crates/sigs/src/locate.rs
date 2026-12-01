@@ -58,6 +58,8 @@ pub mod gpui;
 #[cfg(desktop_locators)]
 pub mod mana_theme;
 
+use phoenix_hook::image::Image;
+
 use crate::{
    Found,
    index::{
@@ -1289,26 +1291,31 @@ pub fn hookable(ix: &Index<'_>, func: usize) -> Found<String> {
 /// moved opening through `x17`, or `x16` when the opening sets `x17`, so an
 /// opening that sets both has no register left for the jump.
 pub fn entry_hookable(ix: &Index<'_>, func: usize) -> Found<()> {
+   if ix.isa != crate::index::Isa::Aarch64 {
+      return Ok(());
+   }
+   opening_hookable(ix.image, func, ix.func(func)?.end)
+}
+
+/// [`entry_hookable`] for the arm64 function `[func, end)`, read from the
+/// image alone.
+pub fn opening_hookable(image: &Image<'_>, func: usize, end: usize) -> Found<()> {
    /// The instructions an arm64 entry hook displaces.
    const DISPLACED: usize = 4;
    /// sunhook's jump when no island is in reach, as on macOS.
    const JUMP: usize = 20;
    /// `x16` and `x17`.
    const SCRATCH: u32 = 3 << 16;
-   if ix.isa != crate::index::Isa::Aarch64 {
-      return Ok(());
-   }
-   let opened = ix.func(func)?;
-   if opened.end - opened.start < JUMP {
+   if end.saturating_sub(func) < JUMP {
       return Err(format!(
          "{func:#x} is {} bytes, shorter than sunhook's {JUMP}-byte jump",
-         opened.end - opened.start
+         end.saturating_sub(func)
       ));
    }
-   let sets = opened
-      .head(DISPLACED)
-      .iter()
-      .fold(0, |seen, step| seen | step.writes & SCRATCH);
+   let sets =
+      crate::index::op::decode_head(image, crate::index::Isa::Aarch64, func, end, DISPLACED)
+         .iter()
+         .fold(0, |seen, step| seen | step.writes & SCRATCH);
    if sets == SCRATCH {
       return Err(format!(
          "{func:#x} sets x16 and x17 as it opens, leaving sunhook no register to jump back through"

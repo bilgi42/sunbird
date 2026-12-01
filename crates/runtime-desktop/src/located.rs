@@ -145,14 +145,21 @@ impl<'img> LazyIndex<'img> {
       self.image
    }
 
-   /// [`phoenix_sigs::locate::hookable`], which on x86-64 reads only the
-   /// image, so a warm start never builds the index for it.
+   /// [`phoenix_sigs::locate::hookable`] read from the image, so a warm start
+   /// never builds the index for it.
    pub fn hookable(&self, func: usize) -> Found<String> {
       #[cfg(target_arch = "x86_64")]
       return phoenix_sigs::desktop::entry_moved(self.image, func)
          .map(|moved| format!("{func:#x} ({moved} bytes moved)"));
       #[cfg(not(target_arch = "x86_64"))]
-      phoenix_sigs::locate::hookable(self, func)
+      match self.image.function_bounds(func) {
+         Some((start, end)) if start == func => {
+            phoenix_sigs::locate::opening_hookable(self.image, func, end)
+               .map(|()| format!("{func:#x}"))
+         },
+         // A leaf missing from the unwind table, which only the index lists.
+         _ => phoenix_sigs::locate::hookable(self, func),
+      }
    }
 }
 
