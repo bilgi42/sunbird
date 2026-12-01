@@ -358,6 +358,14 @@ fn hash(value: &impl std::hash::Hash) -> u64 {
 impl Host {
    /// Compiles `bytes`, or loads the cached code for them.
    fn compile(&self, name: &str, bytes: &[u8]) -> Result<Component, WasmError> {
+      let cached = self.cache_path(bytes);
+      self
+         .cached(name, &cached)
+         .map_or_else(|| self.build(name, bytes, &cached), Ok)
+   }
+
+   /// Where the code compiled from `bytes` is cached.
+   fn cache_path(&self, bytes: &[u8]) -> PathBuf {
       let mut file = sha2::Sha256::digest(bytes)
          .iter()
          .fold(String::new(), |mut file, byte| {
@@ -365,12 +373,27 @@ impl Host {
             file
          });
       file.push_str(".cwasm");
-      let cached = self.cache.join(file);
+      self.cache.join(file)
+   }
+
+   /// The code cached at `cached`. One that exists and won't load is logged,
+   /// since every launch then compiles it again.
+   fn cached(&self, name: &str, cached: &Path) -> Option<Component> {
       // SAFETY: the cache directory is keyed by this engine's compatibility
       // hash and only this process writes `.cwasm` files into it.
-      if let Ok(component) = unsafe { Component::deserialize_file(&self.engine, &cached) } {
-         return Ok(component);
+      match unsafe { Component::deserialize_file(&self.engine, cached) } {
+         Ok(component) => Some(component),
+         Err(err) => {
+            if cached.exists() {
+               log::warn!("wasm: cached code for {name} did not load, compiling again: {err:#}");
+            }
+            None
+         },
       }
+   }
+
+   /// Compiles `bytes` and caches the code at `cached`.
+   fn build(&self, name: &str, bytes: &[u8], cached: &Path) -> Result<Component, WasmError> {
       let started = Instant::now();
       let component = Component::new(&self.engine, bytes).map_err(|err| {
          WasmError::Compile {
@@ -381,7 +404,7 @@ impl Host {
       log::info!("wasm: compiled {name} in {:?}", started.elapsed());
       if let Ok(code) = component.serialize()
          && std::fs::create_dir_all(&self.cache).is_ok()
-         && let Err(err) = crate::atomic_file::replace(&cached, &code)
+         && let Err(err) = crate::atomic_file::replace(cached, &code)
       {
          log::warn!("wasm: could not cache {name}: {err}");
       }
