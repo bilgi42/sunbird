@@ -18,6 +18,7 @@ members  = [
   "message-latency",
   "message-logger",
   "more-quick-reactions",
+  "no-accidental-calls",
   "no-blocked-messages",
   "no-haptics",
   "no-pending-count",
