@@ -96,7 +96,8 @@ strip         = true
 
 [profile.dev-fast]
 inherits      = "release"
-codegen-units = 16
+codegen-units = 256
+incremental   = true
 lto           = false
 opt-level     = 1
 strip         = "debuginfo"
