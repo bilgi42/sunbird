@@ -41,7 +41,11 @@ pub struct FontResolver {
    pub bytes_cache: String,
 }
 
-pub fn font_resolver(data: Vec<u8>) -> Result<Option<FontResolver>, Error> {
+pub fn parse(data: Vec<u8>) -> Result<Dex, Error> {
+   Dex::parse(data).map_err(Error::Parse)
+}
+
+pub fn font_resolver(dex: &Dex) -> Result<Option<FontResolver>, Error> {
    const FAMILY: &str = "(ILjava/lang/String;)Ljava/lang/String;";
    const TYPEFACE: &str =
       "(Landroid/content/Context;Ljava/lang/String;IZ)Landroid/graphics/Typeface;";
@@ -49,8 +53,7 @@ pub fn font_resolver(data: Vec<u8>) -> Result<Option<FontResolver>, Error> {
    const SGET_OBJECT: u8 = 0x62;
    const CACHE: &str = "Ljava/util/concurrent/ConcurrentHashMap;";
 
-   let dex = Dex::parse(data).map_err(Error::Parse)?;
-   let classes = loading(&dex, |s| s == "Sakura-Normal")?;
+   let classes = loading(dex, |s| s == "Sakura-Normal")?;
    let [anchor] = classes.as_slice() else {
       return Ok(None);
    };
@@ -260,8 +263,7 @@ fn assign(
 
 /// Makes the launcher method return true, or `None` when this dex does not
 /// hold it.
-pub fn patch(data: Vec<u8>) -> Result<Option<Vec<u8>>, Error> {
-   let dex = Dex::parse(data).map_err(Error::Parse)?;
+pub fn patch(dex: Dex) -> Result<Option<Vec<u8>>, Error> {
    let methods = loading(&dex, |text| text.starts_with(ANCHOR))?;
    let method = match &methods[..] {
       [] => return Ok(None),
