@@ -8,6 +8,7 @@ mod accessories;
 mod avatar_viewer;
 mod badges;
 mod cache;
+mod call_buttons;
 mod call_idle;
 mod channels;
 mod client_commands;
@@ -355,6 +356,7 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("emoji", || emoji::install(&image, &ix));
    feature("sticker", || sticker::install(&image, &ix));
    feature("stream", || stream::install(&image, &ix));
+   feature("call_buttons", || call_buttons::install(&image, &ix));
    feature("call_idle_dm", || call_idle::install_dm(&image, &ix));
    feature("call_idle_afk", || call_idle::install_guild_afk(&image, &ix));
    feature("gpui_font", || gpui_font::install(&image, &ix));
@@ -816,10 +818,12 @@ impl Platform for Desktop {
    }
 
    fn hide(&self, plugin: &str, id: &str) -> Result<Holding, UiRefusal> {
-      if id != "composer.gift" {
-         return Err(UiRefusal::NotOnThisPlatform);
-      }
-      holds::take(plugin, Hold::HiddenGift)
+      let hold = match id {
+         "composer.gift" => Hold::HiddenGift,
+         "dm.call" => Hold::HiddenCalls,
+         _ => return Err(UiRefusal::NotOnThisPlatform),
+      };
+      holds::take(plugin, hold)
          .map(Holding::Hidden)
          .ok_or(UiRefusal::NotFoundInThisBuild)
    }

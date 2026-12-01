@@ -12,6 +12,7 @@ interface tweaks {
    /// stay strings so a new switch never changes this interface. A name this host doesn't know is
    /// `not-found-in-this-build`.
    take: func(tweak: string) -> result<held, ui-error>;
-   /// Hides the views with accessibility id `id`, like `composer.gift`. Desktop knows only that one.
+   /// Hides the views with accessibility id `id`, like `composer.gift`. Desktop knows that one and
+   /// `dm.call`, which there takes the DM header's video call button with it.
    hide: func(id: string) -> result<held, ui-error>;
 }

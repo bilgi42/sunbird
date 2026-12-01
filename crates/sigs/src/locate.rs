@@ -6,6 +6,8 @@ pub mod call_idle;
 #[cfg(desktop_locators)]
 pub mod build_expiry;
 #[cfg(desktop_locators)]
+pub mod calls;
+#[cfg(desktop_locators)]
 pub mod channel;
 #[cfg(desktop_locators)]
 pub mod chat;
@@ -417,6 +419,12 @@ pub const LOCATORS: &[Locator] = &[
       name:     "quick reaction take",
       families: DESKTOP,
       run:      |ix| reactions::quick_reaction_take(ix).map(|at| format!("{at:#x}")),
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "call buttons",
+      families: DESKTOP,
+      run:      |ix| calls::call_buttons(ix).map(|found| format!("{found:x?}")),
    },
    #[cfg(desktop_locators)]
    Locator {

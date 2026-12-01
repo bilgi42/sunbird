@@ -12,6 +12,7 @@ use std::sync::{
 
 use crate::{
    avatar_viewer,
+   call_buttons,
    call_idle::{
       self,
       Timer,
@@ -41,6 +42,7 @@ pub enum Hold {
    StayAfterForward,
    QuickReactions(u8),
    HiddenGift,
+   HiddenCalls,
    Spotify(Tweak),
 }
 
@@ -63,6 +65,7 @@ pub fn take(owner: &str, hold: Hold) -> Option<u64> {
       Hold::Spotify(tweak) => spotify::acquire(tweak),
       Hold::AvatarViewer => avatar_viewer::ready(),
       Hold::StreamQuality => stream::ready(),
+      Hold::HiddenCalls => call_buttons::ready(),
       Hold::HiddenCount(_) | Hold::CallIdleOff(_) => true,
    };
    if !taken {
@@ -115,6 +118,7 @@ fn drop_where(gone: impl Fn(&Held) -> bool) {
          Hold::QuickReactions(_) => reactions_gone = true,
          Hold::AvatarViewer
          | Hold::StreamQuality
+         | Hold::HiddenCalls
          | Hold::HiddenCount(_)
          | Hold::CallIdleOff(_) => {},
       }
@@ -143,4 +147,5 @@ fn apply(held: &[Held]) {
    }));
    avatar_viewer::unlock(held.iter().any(|entry| entry.hold == Hold::AvatarViewer));
    stream::unlock(held.iter().any(|entry| entry.hold == Hold::StreamQuality));
+   call_buttons::hide(held.iter().any(|entry| entry.hold == Hold::HiddenCalls));
 }

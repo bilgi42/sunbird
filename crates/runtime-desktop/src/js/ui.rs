@@ -1340,12 +1340,18 @@ fn profile_sections<'js>(
    Ok(sections)
 }
 
-/// `phoenix.ui.hide`. Desktop knows one id, the composer's gift button.
+/// `phoenix.ui.hide`. `dm.call` hides the voice and video buttons together,
+/// since one function builds both.
 fn hide<'js>(ctx: &Ctx<'js>, plugin: &str, id: &str) -> rquickjs::Result<Function<'js>> {
-   if id != "composer.gift" {
+   // A promise job of an unloaded plugin can still get here.
+   if granted(ctx, plugin).is_none() {
       return noop_handle(ctx);
    }
-   hold_handle(ctx, plugin, Hold::HiddenGift)
+   match id {
+      "composer.gift" => hold_handle(ctx, plugin, Hold::HiddenGift),
+      "dm.call" => hold_handle(ctx, plugin, Hold::HiddenCalls),
+      _ => noop_handle(ctx),
+   }
 }
 
 /// A remover for `hold`, or one that does nothing where this build lacks it.
