@@ -63,7 +63,7 @@ impl Constants {
    clippy::cast_sign_loss,
    reason = "each field is masked to its encoded width before the cast"
 )]
-pub fn decode(image: &Image<'_>, code: &[u8], start: usize) -> Vec<Step> {
+pub fn decode(image: &Image<'_>, code: &[u8], start: usize, steps: &mut Vec<Step>) {
    let halves = code
       .as_chunks::<2>()
       .0
@@ -74,7 +74,7 @@ pub fn decode(image: &Image<'_>, code: &[u8], start: usize) -> Vec<Step> {
       values: [(usize::MAX, 0); 16],
       step:   0,
    };
-   let mut steps = Vec::with_capacity(halves.len());
+   steps.reserve(halves.len());
    let mut index = 0;
    while index < halves.len() {
       let at = start + index * 2;
@@ -117,7 +117,6 @@ pub fn decode(image: &Image<'_>, code: &[u8], start: usize) -> Vec<Step> {
       });
       index += if wide { 2 } else { 1 };
    }
-   steps
 }
 
 /// The registers a 16-bit instruction writes outside its [`Op`]: arithmetic,

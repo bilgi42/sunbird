@@ -282,8 +282,10 @@ impl<'img> Index<'img> {
       };
       let (calls, addrs): (Vec<_>, Vec<_>) = across(functions, |part| {
          let (mut calls, mut addrs) = (Vec::new(), Vec::new());
+         let mut steps = Vec::new();
          for &(start, end) in part {
-            for step in op::decode_refs(self.image, self.isa, start, end) {
+            op::decode_into(self.image, self.isa, start, end, usize::MAX, false, &mut steps);
+            for &step in &steps {
                match step.op {
                   Op::Call(target) => calls.extend(pack(step.at, target)),
                   Op::Jump(target) if !(start..end).contains(&target) => {
@@ -372,10 +374,20 @@ impl<'img> Index<'img> {
             Isa::X86_64 { .. } => 15,
          };
       let starts = across(&self.functions, |part| {
+         let mut head = Vec::new();
          part
             .iter()
             .filter(|&&(start, end)| {
-               keep(&op::decode_head(self.image, self.isa, start, end.min(start + bytes), steps))
+               op::decode_into(
+                  self.image,
+                  self.isa,
+                  start,
+                  end.min(start + bytes),
+                  steps,
+                  true,
+                  &mut head,
+               );
+               keep(&head)
             })
             .map(|&(start, _)| start)
             .collect::<Vec<_>>()
