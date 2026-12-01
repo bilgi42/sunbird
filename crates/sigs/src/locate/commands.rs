@@ -104,7 +104,7 @@ fn future_vtables(ix: &Index<'_>, poll: usize) -> Vec<usize> {
 /// The command table entries named `name`: `{name, len, fn}` rows.
 fn entries(ix: &Index<'_>, name: &[u8]) -> Vec<usize> {
    ix.image
-      .find_bytes(name)
+      .find_data(name)
       .into_iter()
       .flat_map(|at| ix.image.pointers_to(at))
       .filter(|&row| ix.image.read_usize(row + 8) == Some(name.len()))

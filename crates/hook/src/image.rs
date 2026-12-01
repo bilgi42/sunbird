@@ -2,9 +2,13 @@
 use std::ptr::NonNull;
 use std::{
    borrow::Cow,
+   collections::HashMap,
    fmt,
    path::Path,
-   sync::LazyLock,
+   sync::{
+      LazyLock,
+      PoisonError,
+   },
 };
 #[cfg(unix)]
 use std::{
@@ -218,6 +222,7 @@ pub struct Image<'a> {
    /// Mach-O `LC_FUNCTION_STARTS`, the only function table a Mach-O carries
    /// without parsing `__unwind_info`.
    pub function_starts: Option<FunctionStarts>,
+   pub data_hits:       DataHits,
 }
 
 /// The object format an image was loaded from.
@@ -227,6 +232,11 @@ pub enum Format {
    MachO,
    Pe,
 }
+
+/// [`Image::find_data`]'s results by needle. Locators share anchor strings,
+/// so a cold start would otherwise scan the whole image for one several times.
+#[derive(Default)]
+pub struct DataHits(std::sync::Mutex<HashMap<Box<[u8]>, Vec<usize>>>);
 
 /// Where an image's `LC_FUNCTION_STARTS` data sits, decoded on first use, since
 /// dyld reports hundreds of images and only the target is ever searched.
@@ -289,6 +299,10 @@ impl Image<'static> {
    /// The segments borrow mapped memory, which dyld keeps mapped while an image
    /// is loaded.
    #[must_use]
+   #[expect(
+      clippy::too_many_lines,
+      reason = "one walk over each image's load commands"
+   )]
    pub unsafe fn loaded() -> Vec<Self> {
       const MH_MAGIC_64: u32 = 0xFEED_FACF;
       const LC_SEGMENT_64: u32 = 0x19;
@@ -402,6 +416,7 @@ impl Image<'static> {
                pdata: None,
                pointer_width: size_of::<usize>(),
                function_starts,
+               data_hits: DataHits::default(),
             })
          })
          .collect()
@@ -736,6 +751,7 @@ impl Image<'static> {
             pdata: None,
             pointer_width: size_of::<usize>(),
             function_starts: None,
+            data_hits: DataHits::default(),
          };
          for header in headers {
             let addr = bias + header.p_vaddr as usize;
@@ -1020,6 +1036,7 @@ impl Image<'static> {
          pdata,
          pointer_width,
          function_starts: None,
+         data_hits: DataHits::default(),
       })
    }
 
@@ -1565,11 +1582,33 @@ impl Image<'_> {
       found
    }
 
-   /// Addresses of `needle` in any segment. Linkers often merge `.rodata` into
-   /// the executable segment, so strings are searched everywhere.
+   /// Addresses of `needle` in any segment.
    #[must_use]
    pub fn find_bytes(&self, needle: &[u8]) -> Vec<usize> {
       self.find_in(needle, |_| true)
+   }
+
+   /// Addresses of `needle`, a string or constant kept in data, searched once
+   /// per image. Mach-O skips its code sections, half the image, while ELF
+   /// merges `.rodata` into code. Later calls get the first search's hits even
+   /// after the loader rewrites those bytes.
+   #[must_use]
+   pub fn find_data(&self, needle: &[u8]) -> Vec<usize> {
+      let lock = || {
+         self
+            .data_hits
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+      };
+      if let Some(hits) = lock().get(needle) {
+         return hits.clone();
+      }
+      let hits = self.find_in(needle, |segment| {
+         self.format != Format::MachO || !segment.executable
+      });
+      lock().insert(needle.into(), hits.clone());
+      hits
    }
 
    /// [`Image::find_bytes`], lazily in address order, so a caller can stop at
@@ -2042,8 +2081,41 @@ mod tests {
             pdata:           None,
             pointer_width:   8,
             function_starts: None,
+            data_hits:       DataHits::default(),
          };
          assert_eq!(image.find_in(needle, |_| true), expected);
+      }
+   }
+
+   #[test]
+   fn find_data_skips_code_on_mach_o() {
+      let segment = |addr: usize, executable: bool| {
+         Segment {
+            addr,
+            bytes: Cow::Owned(b"..anchor..".to_vec()),
+            executable,
+            writable: false,
+         }
+      };
+      for (format, expected) in [
+         (Format::MachO, vec![0x2002]),
+         (Format::Pe, vec![0x1002, 0x2002]),
+         (Format::Elf, vec![0x1002, 0x2002]),
+      ] {
+         let image = Image {
+            path: String::new(),
+            format,
+            build_id: None,
+            segments: vec![segment(0x1000, true), segment(0x2000, false)],
+            eh_frame_hdr: None,
+            arm_exidx: None,
+            pdata: None,
+            pointer_width: 8,
+            function_starts: None,
+            data_hits: DataHits::default(),
+         };
+         assert_eq!(image.find_bytes(b"anchor"), [0x1002, 0x2002]);
+         assert_eq!(image.find_data(b"anchor"), expected);
       }
    }
 
@@ -2081,6 +2153,7 @@ mod tests {
          pdata:           None,
          pointer_width:   8,
          function_starts: None,
+         data_hits:       DataHits::default(),
       };
       assert_eq!(image.function_bounds(0x2010), Some((0x2000, 0x2080)));
       assert_eq!(image.function_bounds(0x2080), None);

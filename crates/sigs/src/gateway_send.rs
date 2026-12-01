@@ -109,7 +109,7 @@ fn sink_vtable(image: &Image<'_>) -> Found<(usize, usize, u64)> {
       return Err("not a 64-bit image".to_owned());
    }
 
-   let anchor = crate::one("gateway adopt anchor", &image.find_bytes(ADOPT_ANCHOR))?;
+   let anchor = crate::one("gateway adopt anchor", &image.find_data(ADOPT_ANCHOR))?;
    let loads = crate::desktop::lea_refs(image, anchor);
    if loads.is_empty() {
       return Err("gateway adopt anchor is never loaded".to_owned());
@@ -123,7 +123,7 @@ fn sink_vtable(image: &Image<'_>) -> Found<(usize, usize, u64)> {
    opens.dedup();
    let (open_fn, open_end) = crate::one("gateway connect_adopting", &opens)?;
 
-   let panic_addrs = image.find_bytes(START_SEND_PANIC);
+   let panic_addrs = image.find_data(START_SEND_PANIC);
    if panic_addrs.is_empty() {
       return Err("start_send panic string not found".to_owned());
    }
@@ -260,6 +260,7 @@ mod tests {
    use std::borrow::Cow;
 
    use phoenix_hook::image::{
+      DataHits,
       Format,
       Image,
       Segment,
@@ -365,6 +366,7 @@ mod tests {
          arm_exidx:       None,
          pdata:           Some((text_base, rdata_base + pdata_off, pdata_len)),
          function_starts: None,
+         data_hits:       DataHits::default(),
          pointer_width:   8,
       };
 

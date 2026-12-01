@@ -51,6 +51,7 @@ use object::{
 };
 use phoenix_hook::image::{
    BuildId,
+   DataHits,
    Format,
    FunctionStarts,
    Image,
@@ -178,6 +179,7 @@ impl<'a> ElfFile<'a> {
          pdata: None,
          pointer_width,
          function_starts: None,
+         data_hits: DataHits::default(),
       };
       let mut loads = Vec::new();
       for segment in header.program_headers(endian, data).map_err(parse)? {
@@ -297,6 +299,7 @@ impl<'a> MachOFile<'a> {
          pdata:           None,
          pointer_width:   8,
          function_starts: None,
+         data_hits:       DataHits::default(),
       };
 
       // Fixup chains name segments by load-command order, `__PAGEZERO`
@@ -493,6 +496,7 @@ impl<'a> PeFile<'a> {
             pdata,
             pointer_width: 8,
             function_starts: None,
+            data_hits: DataHits::default(),
          },
          machine,
       })

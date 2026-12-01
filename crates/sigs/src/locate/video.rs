@@ -134,7 +134,7 @@ fn fallback_table(image: &Image<'_>) -> Found<usize> {
    };
    let last = (FALLBACKS.len() - 1) * ENTRY + 16;
    let mut tables = image
-      .find_bytes(b"dav1ddec")
+      .find_data(b"dav1ddec")
       .into_iter()
       .flat_map(|name| image.pointers_to(name))
       .filter_map(|slot| slot.checked_sub(last))

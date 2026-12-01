@@ -60,7 +60,7 @@ pub const RELAUNCH_SCRIPT: &[u8] =
    br#"while kill -0 "$0" 2>/dev/null; do sleep 0.2; done; /usr/bin/open -n "$1"; rm -rf "$2""#;
 
 pub fn relaunch_script(image: &Image<'_>) -> Found<usize> {
-   one("relaunch script", &image.find_bytes(RELAUNCH_SCRIPT))
+   one("relaunch script", &image.find_data(RELAUNCH_SCRIPT))
 }
 
 /// Up to `count` instructions at `at`, none if they can't all be read.
@@ -142,7 +142,7 @@ pub const NOT_ENFORCED: [u8; 8] = [0x00, 0x00, 0x80, 0x52, 0xC0, 0x03, 0x5F, 0xD
 /// `send` or a small callee that boxes the future. The host allocator is not
 /// located, so response bodies keep Discord's own buffers.
 pub fn http_transport(image: &Image<'_>) -> Found<DesktopHttpTransport> {
-   let anchors = image.find_bytes(crate::http::HOST_FILE_ANCHOR);
+   let anchors = image.find_data(crate::http::HOST_FILE_ANCHOR);
    let anchor = one("transport anchor", &anchors)?;
    let sites = refs_to(image, &[anchor])
       .into_iter()
@@ -895,7 +895,7 @@ fn debug_offsets(image: &Image<'_>, func: usize, depth: usize) -> HashMap<String
 /// `<StyleRefinement as Debug>::fmt`'s fields, from the one function that
 /// loads the bare name and prints `padding` and `gap`.
 pub fn style_fields(image: &Image<'_>) -> Found<HashMap<String, usize>> {
-   let mut found = loaders(image, &image.find_bytes(b"StyleRefinement"))
+   let mut found = loaders(image, &image.find_data(b"StyleRefinement"))
       .into_iter()
       .map(|func| debug_offsets(image, func, 1))
       .filter(|fields| fields.contains_key("padding.top") && fields.contains_key("gap.width"))
@@ -1051,7 +1051,7 @@ fn most_common(values: impl IntoIterator<Item = usize>, least: usize) -> Option<
 /// closure in an `Rc`, copies the props in and writes the variant tag.
 #[expect(clippy::too_many_lines, reason = "one pass per located part")]
 pub fn message_context_menu(image: &Image<'_>) -> Found<MessageMenu> {
-   let builders = loaders(image, &image.find_bytes(b"MessageContextMenu"));
+   let builders = loaders(image, &image.find_data(b"MessageContextMenu"));
    let build_fn = one("MessageContextMenu builder", &builders)?;
    let body = flattened(image, build_fn);
 
@@ -1316,7 +1316,7 @@ pub struct MessageWriter {
 /// and passes `&message.id` as `add x3, xB, #id`. The free is the call
 /// `String` drops end in, `mov w2, #1; b dealloc`.
 pub fn message_writer(image: &Image<'_>) -> Found<MessageWriter> {
-   let found = loaders(image, &image.find_bytes(b"mention_everyone"))
+   let found = loaders(image, &image.find_data(b"mention_everyone"))
       .into_iter()
       .filter_map(|func| {
          let code = flattened_at(image, func);
@@ -1698,7 +1698,7 @@ pub fn va_scaler_lookup(image: &Image<'_>) -> Found<crate::desktop::VaScalerSkip
    const BEFORE: usize = 4;
    const AFTER: usize = 6;
    let names = image
-      .find_bytes(b"\0vapostproc\0")
+      .find_data(b"\0vapostproc\0")
       .into_iter()
       .map(|text| text + 1)
       .collect::<Vec<_>>();
@@ -1768,7 +1768,7 @@ pub fn pages_under_frame(image: &Image<'_>) -> Found<usize> {
    const ANCHOR: &[u8] = b"webview: ordered under the window's frame";
    const LOOKBACK: usize = 8;
 
-   let anchor = one("webview under-frame anchor", &image.find_bytes(ANCHOR))?;
+   let anchor = one("webview under-frame anchor", &image.find_data(ANCHOR))?;
    let helper = one("webview under-frame helper", &loaders(image, &[anchor]))?;
 
    let mut found = Vec::new();
@@ -1867,7 +1867,7 @@ fn gateway_sink(image: &Image<'_>) -> Found<(usize, usize, u64)> {
    if image.pointer_width != 8 {
       return Err("not a 64-bit image".to_owned());
    }
-   let anchor = one("gateway adopt anchor", &image.find_bytes(ADOPT_ANCHOR))?;
+   let anchor = one("gateway adopt anchor", &image.find_data(ADOPT_ANCHOR))?;
    // Linux arm64 loads the anchor twice (the connect and its error path), so
    // every loading function is read and only one SocketSink vtable may match.
    let sites = refs_to(image, &[anchor]);
@@ -1883,7 +1883,7 @@ fn gateway_sink(image: &Image<'_>) -> Found<(usize, usize, u64)> {
       }
    }
 
-   let panic_addrs = image.find_bytes(START_SEND_PANIC);
+   let panic_addrs = image.find_data(START_SEND_PANIC);
    if panic_addrs.is_empty() {
       return Err("start_send panic string not found".to_owned());
    }
@@ -1968,7 +1968,7 @@ pub struct ComposerGift {
 /// Locates the conditional branch that skips the composer's Nitro gift button
 /// on macOS arm64.
 pub fn composer_gift(image: &Image<'_>) -> Found<ComposerGift> {
-   let ids = image.find_bytes(b"gift-button.wrap");
+   let ids = image.find_data(b"gift-button.wrap");
    let refs = refs_to(image, &ids);
    let (id, _) = one("gift button id", &refs)?;
    let (_, code) = arm64::function(image, id).ok_or("gift button has no function bounds")?;
@@ -2048,7 +2048,7 @@ pub fn composer_gift(image: &Image<'_>) -> Found<ComposerGift> {
 pub fn mouse_down(image: &Image<'_>, div: &DivLayout) -> Found<crate::desktop::Dismiss> {
    const ARENA_PANIC: &[u8] =
       b"attempted to dereference an ArenaRef after its Arena was cleared";
-   let panics = image.find_bytes(ARENA_PANIC);
+   let panics = image.find_data(ARENA_PANIC);
    let accessors = sorted(
       refs_to(image, &panics)
          .into_iter()
@@ -2216,7 +2216,7 @@ fn arm64_on_mouse_down_shape(
 /// [`crate::desktop::svg_builders`] for macOS arm64.
 pub fn svg_builders(image: &Image<'_>) -> Found<crate::desktop::SvgBuilders> {
    const BUNDLED_SVG: &[u8] = b"features_ui/platform-spotify.svg";
-   let anchors = image.find_bytes(BUNDLED_SVG);
+   let anchors = image.find_data(BUNDLED_SVG);
    let mut draws: Vec<(usize, usize)> = refs_to(image, &anchors)
       .into_iter()
       .filter_map(|(site, _)| Some((image.function_bounds(site)?.0, site)))
@@ -2298,7 +2298,7 @@ pub fn asset_load(image: &Image<'_>) -> Found<usize> {
          .then_some(())
    };
    let mut slots = image
-      .find_bytes(BUNDLED_SVG)
+      .find_data(BUNDLED_SVG)
       .into_iter()
       .flat_map(|string| image.pointers_to(string))
       .filter(|&slot| {
@@ -2350,7 +2350,7 @@ pub fn message_header(image: &Image<'_>) -> Found<MessageHeader> {
    const HEADER_APP_TAG: &[u8] = b"\x0fheader-app-tag-\xc0\x00";
    const NODE_SVG: &[u8] = b"features_ui/partner.svg";
 
-   let anchor = one("header-app-tag template", &image.find_bytes(HEADER_APP_TAG))?;
+   let anchor = one("header-app-tag template", &image.find_data(HEADER_APP_TAG))?;
    let builders = loaders(image, &[anchor]);
    if !(2..=crate::desktop::MAX_HEADER_BUILDERS).contains(&builders.len()) {
       return Err(format!(
@@ -2448,7 +2448,7 @@ pub fn message_header(image: &Image<'_>) -> Found<MessageHeader> {
    let name_producer = one("header name producer", &sorted(producers))?;
 
    let mut svg_news = Vec::new();
-   for (site, _) in refs_to(image, &image.find_bytes(NODE_SVG)) {
+   for (site, _) in refs_to(image, &image.find_data(NODE_SVG)) {
       let Some((_, code)) = arm64::function(image, site) else {
          continue;
       };
@@ -2750,7 +2750,7 @@ pub struct MemberRow {
 
 /// Locates [`MemberRow`] on macOS arm64.
 pub fn member_row(image: &Image<'_>) -> Found<MemberRow> {
-   let anchors = image.find_bytes(b"member-{}-{}");
+   let anchors = image.find_data(b"member-{}-{}");
    let func = one("member row", &loaders(image, &anchors))?;
    let (_, raw) = arm64::function(image, func).ok_or("member row unreadable")?;
    // ELF builds move the env setup into outlined stubs.
@@ -3113,9 +3113,9 @@ fn dm_props(code: &[(usize, Insn)]) -> Option<(usize, usize)> {
 /// macOS calls the name box (`dm-name-bounds`) from the row (`dm-status`);
 /// Linux inlines it, so its element is the one returned after the id loads.
 pub fn dm_row(image: &Image<'_>) -> Found<DmRow> {
-   let box_anchors = image.find_bytes(b"dm-name-bounds");
+   let box_anchors = image.find_data(b"dm-name-bounds");
    let name_box = one("DM name box", &loaders(image, &box_anchors))?;
-   let status_anchors = image.find_bytes(b"dm-status");
+   let status_anchors = image.find_data(b"dm-status");
    let loads_status = |func: usize| {
       refs_to(image, &status_anchors)
          .iter()
@@ -3186,7 +3186,7 @@ pub fn dm_row(image: &Image<'_>) -> Found<DmRow> {
 /// [`crate::desktop::settings_layer`] for macOS arm64.
 pub fn settings_layer(image: &Image<'_>) -> Found<usize> {
    const LITERAL_REACH: usize = 512;
-   let trap = one("layer-trap- literal", &image.find_bytes(b"layer-trap-"))?;
+   let trap = one("layer-trap- literal", &image.find_data(b"layer-trap-"))?;
    let range = trap.saturating_sub(LITERAL_REACH)..trap + 1;
    let loads = arm64::code_refs(image, std::slice::from_ref(&range));
    let start = loads.iter().map(|&(_, target)| target).max();
@@ -3211,7 +3211,7 @@ pub fn settings_layer(image: &Image<'_>) -> Found<usize> {
 /// Locates a hosted `into_any_element` function from its type-name literal on
 /// arm64, returning `(func, element_size)`.
 fn arm64_into_any(image: &Image<'_>, type_name: &[u8]) -> Found<(usize, usize)> {
-   let hits = image.find_bytes(type_name);
+   let hits = image.find_data(type_name);
    let mut found = Vec::new();
    for (site, _) in refs_to(image, &hits) {
       let Some((func, code)) = arm64::function(image, site) else {
@@ -3296,7 +3296,7 @@ pub fn modal(
 
    let overlay_str = one(
       "nav-overlay-popout-layer",
-      &image.find_bytes(b"nav-overlay-popout-layer"),
+      &image.find_data(b"nav-overlay-popout-layer"),
    )?;
    let (overlay_site, _) = one("nav-overlay-popout-layer load", &refs_to(image, &[overlay_str]))?;
    let (overlay_render, _) = image
@@ -3304,7 +3304,7 @@ pub fn modal(
       .ok_or("Workspace::render_overlays has no bounds")?;
 
    let mut ranked_new = Vec::new();
-   for addr in image.find_bytes(b"mana-modal") {
+   for addr in image.find_data(b"mana-modal") {
       if image
          .read(addr + b"mana-modal".len(), 1)
          .is_some_and(|b| b[0] == b'-')
@@ -3402,7 +3402,7 @@ pub fn modal(
    let (modal_child_div, children) = one("Modal::child<Div>", &sorted(childs))?;
 
    let carousel_bytes = b"game-server-shop-carousel";
-   let carousel = one("game-server-shop-carousel", &image.find_bytes(carousel_bytes))?;
+   let carousel = one("game-server-shop-carousel", &image.find_data(carousel_bytes))?;
    // Linux also loads the id as a bare string (`mov w1, #len`) elsewhere.
    let mut div_ids = Vec::new();
    for (carousel_site, _) in refs_to(image, &[carousel]) {
@@ -3716,7 +3716,7 @@ pub fn text_fields(image: &Image<'_>) -> Found<crate::desktop::TextFields> {
       })
       .ok_or("WeakEntity Weak offset not found in entity_downgrade")?;
 
-   let rts_addrs = image.find_bytes(RICH_TEXT_STATE);
+   let rts_addrs = image.find_data(RICH_TEXT_STATE);
    if rts_addrs.is_empty() {
       return Err("RichTextState type name not found".to_owned());
    }
@@ -4246,7 +4246,7 @@ fn arm64_pick_cx_new(
 /// GPUI's per-view next-frame scheduler, `fn(window: *mut c_void, app: *mut
 /// c_void)`.
 pub fn animation_frame(image: &Image<'_>) -> Found<usize> {
-   let scrim = one("modal-layer-scrim", &image.find_bytes(b"modal-layer-scrim"))?;
+   let scrim = one("modal-layer-scrim", &image.find_data(b"modal-layer-scrim"))?;
    let mut roots = Vec::new();
    for (site, _) in refs_to(image, &[scrim]) {
       let Some((_, body)) = arm64::function(image, site) else {
@@ -4361,7 +4361,7 @@ fn arm64_scale_fade_size(image: &Image<'_>, into_any: usize) -> Found<usize> {
 )]
 pub fn scale_fade(image: &Image<'_>) -> Found<crate::desktop::ScaleFade> {
    const MODAL_SCALE: &[u8] = b"modal-scale";
-   let anchor = one("modal-scale", &image.find_bytes(MODAL_SCALE))?;
+   let anchor = one("modal-scale", &image.find_data(MODAL_SCALE))?;
    let mut parents = Vec::new();
    for (site, _) in refs_to(image, &[anchor]) {
       if let Some(func) = image.function_containing(site) {
@@ -4380,7 +4380,7 @@ pub fn scale_fade(image: &Image<'_>) -> Found<crate::desktop::ScaleFade> {
          .collect(),
    );
 
-   let type_names = image.find_bytes(b"mana_gpui::components::motion::effects::ScaleFade");
+   let type_names = image.find_data(b"mana_gpui::components::motion::effects::ScaleFade");
    let type_users: std::collections::HashSet<usize> = refs_to(image, &type_names)
       .into_iter()
       .filter_map(|(site, _)| image.function_containing(site))

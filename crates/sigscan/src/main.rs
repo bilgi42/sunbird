@@ -96,7 +96,7 @@ fn main() -> misstep::Result<()> {
       Some("check") => {
          let macho = matches!(parsed, BinaryFile::MachO(_));
          let family = if parsed.machine() == Machine::X86_64
-            || parsed.machine() == Machine::Aarch64 && !image.find_bytes(DESKTOP_GATE).is_empty()
+            || parsed.machine() == Machine::Aarch64 && !image.find_data(DESKTOP_GATE).is_empty()
          {
             Family::Desktop
          } else {
@@ -543,13 +543,13 @@ fn check(
          );
       },
       // Desktop Phoenix built for arm64, on macOS or Linux.
-      Machine::Aarch64 if !image.find_bytes(DESKTOP_GATE).is_empty() => {
+      Machine::Aarch64 if !image.find_data(DESKTOP_GATE).is_empty() => {
          // macOS re-execs itself with its malloc settings; Linux doesn't.
          if macho {
             report(
                "malloc re-exec",
                image
-                  .find_bytes(phoenix_sigs::MACOS_REEXEC.as_bytes())
+                  .find_data(phoenix_sigs::MACOS_REEXEC.as_bytes())
                   .first()
                   .map(|&found| at(found))
                   .ok_or_else(|| "the loader waits for a re-exec this build never does".to_owned()),
@@ -557,7 +557,7 @@ fn check(
             report(
                "malloc settings",
                image
-                  .find_bytes(phoenix_sigs::MACOS_MALLOC.as_bytes())
+                  .find_data(phoenix_sigs::MACOS_MALLOC.as_bytes())
                   .first()
                   .map(|&found| at(found))
                   .ok_or_else(|| "the loader can't tell a launch that never re-execs".to_owned()),

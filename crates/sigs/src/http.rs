@@ -96,7 +96,7 @@ impl DesktopHttpTransport {
       let abi = Abi::of(image);
 
       // 1. The unique anchor string inside `ReqwestTransport::send`.
-      let anchor = crate::one("transport anchor", &image.find_bytes(HOST_FILE_ANCHOR))?;
+      let anchor = crate::one("transport anchor", &image.find_data(HOST_FILE_ANCHOR))?;
       let lea = *crate::desktop::lea_refs(image, anchor)
          .first()
          .ok_or("transport anchor is never loaded")?;

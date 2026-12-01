@@ -373,10 +373,10 @@ impl<'img> Index<'img> {
       self.funcs(starts)
    }
 
-   /// Where `needle` sits in any segment.
+   /// Where the string or constant `needle` sits, per [`Image::find_data`].
    #[must_use]
    pub fn text(&self, needle: &[u8]) -> Vec<usize> {
-      self.image.find_bytes(needle)
+      self.image.find_data(needle)
    }
 
    /// The functions that load the string literal holding `needle`. Each hit

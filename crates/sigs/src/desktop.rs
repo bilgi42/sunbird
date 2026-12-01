@@ -78,7 +78,7 @@ pub const WINDOWS_RESTART_SCRIPT: &str = r#"
 pub fn windows_restart_script(image: &Image<'_>) -> Found<usize> {
    one(
       "Windows restart script",
-      &image.find_bytes(WINDOWS_RESTART_SCRIPT.as_bytes()),
+      &image.find_data(WINDOWS_RESTART_SCRIPT.as_bytes()),
    )
 }
 
@@ -276,8 +276,8 @@ fn mov_rr(dst: Register, src: Register) -> [[u8; 3]; 2] {
 /// ELF literals back to back, so there every copy counts.
 fn literal(image: &Image<'_>, text: &[u8]) -> Vec<usize> {
    match Abi::of(image) {
-      Abi::Win64 => image.find_bytes(&[text, b"\0"].concat()),
-      Abi::SysV => image.find_bytes(text),
+      Abi::Win64 => image.find_data(&[text, b"\0"].concat()),
+      Abi::SysV => image.find_data(text),
    }
 }
 
@@ -1593,7 +1593,7 @@ fn member_name(
 /// The function formatting `member-{}-{}`, a member row's element id from the
 /// member's user id, and the calls in it adding the member's name to its row.
 pub fn member_row(image: &Image<'_>) -> Found<MemberRow> {
-   let anchors = image.find_bytes(b"member-{}-{}");
+   let anchors = image.find_data(b"member-{}-{}");
    let mut funcs = anchors
       .iter()
       .flat_map(|&anchor| lea_refs(image, anchor))
@@ -1650,7 +1650,7 @@ pub struct DmRow {
 /// The single function loading `text`, as it is laid out in the string pool.
 fn loader_of(image: &Image<'_>, what: &str, text: &[u8]) -> Found<usize> {
    let mut funcs = image
-      .find_bytes(text)
+      .find_data(text)
       .iter()
       .flat_map(|&anchor| lea_refs(image, anchor))
       .filter_map(|lea| Some(image.function_bounds(lea)?.0))
@@ -1708,7 +1708,7 @@ pub fn dm_row(image: &Image<'_>) -> Found<DmRow> {
    let base = frame.base();
    let element_arg = reg_name(abi.arg(2));
    let name_box = loader_of(image, "DM name box", b"dm-name-bounds")?;
-   let status = image.find_bytes(b"dm-status");
+   let status = image.find_data(b"dm-status");
    let loads_status = |lines: &[phoenix_hook::x86::Line]| {
       lines
          .iter()
@@ -1720,7 +1720,7 @@ pub fn dm_row(image: &Image<'_>) -> Found<DmRow> {
       usize::MAX,
    );
    let (func, lines, call) = if loads_status(&box_lines).is_some() {
-      let names = image.find_bytes(b"dm-name-bounds");
+      let names = image.find_data(b"dm-name-bounds");
       let built = box_lines
          .iter()
          .position(|line| line.target.is_some_and(|target| names.contains(&target)))
@@ -1895,7 +1895,7 @@ fn written(line: &phoenix_hook::x86::Line) -> Option<&str> {
 /// only by the builders returned. The message id slot is the format
 /// argument of the app tag's element id.
 pub fn message_header(image: &Image<'_>, body: usize) -> Found<MessageHeader> {
-   let anchor = one("header-app-tag template", &image.find_bytes(HEADER_APP_TAG))?;
+   let anchor = one("header-app-tag template", &image.find_data(HEADER_APP_TAG))?;
    let mut builders = lea_refs(image, anchor)
       .into_iter()
       .filter_map(|lea| Some(image.function_bounds(lea)?.0))
@@ -2029,7 +2029,7 @@ fn node_svg(image: &Image<'_>, body: usize) -> Found<NodeSvg> {
    let abi = Abi::of(image);
    let base = Frame::of(abi).base();
    let mut svg_news = image
-      .find_bytes(NODE_SVG)
+      .find_data(NODE_SVG)
       .into_iter()
       .flat_map(|path| lea_refs(image, path))
       .filter_map(|lea| {
@@ -2395,7 +2395,7 @@ pub struct SvgBuilders {
 /// function's `sret`. A style setter on the way reads the style box.
 pub fn svg_builders(image: &Image<'_>) -> Found<SvgBuilders> {
    let abi = Abi::of(image);
-   let anchors = image.find_bytes(BUNDLED_SVG);
+   let anchors = image.find_data(BUNDLED_SVG);
    let (func, lea) = anchors
       .iter()
       .flat_map(|&anchor| lea_refs(image, anchor))
@@ -2481,7 +2481,7 @@ pub fn asset_load(image: &Image<'_>) -> Found<usize> {
          .then_some(())
    };
    let mut slots = image
-      .find_bytes(BUNDLED_SVG)
+      .find_data(BUNDLED_SVG)
       .into_iter()
       .flat_map(|string| image.pointers_to(string))
       .filter(|&slot| {
@@ -2527,7 +2527,7 @@ pub fn composer_gift(image: &Image<'_>) -> Found<usize> {
 
    // Windows build gb71ec80 pools the id without a NUL, so `literal` misses it.
    let ids = image
-      .find_bytes(b"gift-button.wrap")
+      .find_data(b"gift-button.wrap")
       .into_iter()
       .flat_map(|text| lea_refs(image, text))
       .collect::<Vec<_>>();
@@ -2692,7 +2692,7 @@ pub fn message_context_menu(image: &Image<'_>) -> Found<MessageContextMenu> {
       .read(build_fn, build_end - build_fn)
       .ok_or("MessageContextMenu body is unmapped")?;
    let find_in_build = |label: &[u8], name: &str| -> Found<usize> {
-      let targets: HashSet<usize> = image.find_bytes(label).into_iter().collect();
+      let targets: HashSet<usize> = image.find_data(label).into_iter().collect();
       let mut hits = Vec::new();
       for idx in 0..build_bytes.len().saturating_sub(7) {
          if build_bytes[idx] & 0xF0 == 0x40
@@ -2829,7 +2829,7 @@ fn find_into_any(
 ) -> Found<(usize, usize)> {
    let len = mov_imm32(Abi::of(image).arg(2));
    let mut found = Vec::new();
-   for addr in image.find_bytes(type_name) {
+   for addr in image.find_data(type_name) {
       for &lea in leas.get(&addr).into_iter().flatten() {
          let Some((start, end)) = image.function_bounds(lea) else {
             continue;
@@ -2861,7 +2861,7 @@ fn find_into_any(
 fn string_leas(image: &Image<'_>, needles: &[&[u8]]) -> HashMap<usize, Vec<usize>> {
    let targets: Vec<usize> = needles
       .iter()
-      .flat_map(|needle| image.find_bytes(needle))
+      .flat_map(|needle| image.find_data(needle))
       .collect();
    lea_refs_many(image, &targets)
 }
@@ -2944,7 +2944,7 @@ pub fn modal(image: &Image<'_>, div_into_any: usize, div: &DivLayout) -> Found<M
 
    let overlay_str = one(
       "nav-overlay-popout-layer",
-      &image.find_bytes(b"nav-overlay-popout-layer"),
+      &image.find_data(b"nav-overlay-popout-layer"),
    )?;
    let overlay_lea = one("nav-overlay-popout-layer load", &leas_of(overlay_str))?;
    let (overlay_render, overlay_end) = image
@@ -3050,7 +3050,7 @@ pub fn modal(image: &Image<'_>, div_into_any: usize, div: &DivLayout) -> Found<M
    // is loaded there.
    let abi = Abi::of(image);
    let carousel_leas: Vec<usize> = image
-      .find_bytes(b"game-server-shop-carousel")
+      .find_data(b"game-server-shop-carousel")
       .into_iter()
       .flat_map(leas_of)
       .filter(|&lea| image.read(lea, 3) == Some(&lea_rip(abi.arg(2))[..]))
@@ -3109,7 +3109,7 @@ pub fn va_scaler_lookup(image: &Image<'_>) -> Found<VaScalerSkip> {
       return Err("the VA scaler lookup is decoded on Linux builds only".to_owned());
    }
    let skips = image
-      .find_bytes(b"\0vapostproc\0")
+      .find_data(b"\0vapostproc\0")
       .into_iter()
       .flat_map(|text| lea_refs(image, text + 1))
       .filter_map(|lea| {
@@ -3658,7 +3658,7 @@ pub fn text_fields(image: &Image<'_>) -> Found<TextFields> {
    // the verb with any literal starting "read", so only the name marks C.
    let read_panic = &READ_PANIC[b"read".len()..];
    let leas = string_leas(image, &[read_panic, TEXT_INPUT_TYPE, TEXT_AREA_TYPE]);
-   let read_panics = image.find_bytes(read_panic);
+   let read_panics = image.find_data(read_panic);
    if read_panics.is_empty() {
       return Err("read RichTextState panic not found".to_owned());
    }
@@ -3987,7 +3987,7 @@ fn text_area_rows(code: &[u8], size: usize) -> Option<usize> {
 pub fn settings_layer(image: &Image<'_>) -> Found<usize> {
    /// How far before a match a merged string literal can start.
    const LITERAL_REACH: usize = 512;
-   let trap = one("layer-trap- literal", &image.find_bytes(b"layer-trap-"))?;
+   let trap = one("layer-trap- literal", &image.find_data(b"layer-trap-"))?;
    // Rust merges literals, so code loads the closest literal start before it.
    let loads = lea_index(image).range(trap.saturating_sub(LITERAL_REACH)..=trap);
    let start = loads.iter().map(|&(_, target)| target).max();
@@ -4185,7 +4185,7 @@ fn x86_callers(image: &Image<'_>, target: usize) -> Vec<usize> {
 /// c_void)`.
 pub fn animation_frame(image: &Image<'_>) -> Found<usize> {
    let abi = Abi::of(image);
-   let scrim = one("modal-layer-scrim", &image.find_bytes(b"modal-layer-scrim"))?;
+   let scrim = one("modal-layer-scrim", &image.find_data(b"modal-layer-scrim"))?;
    let mut roots = Vec::new();
    for site in lea_refs(image, scrim) {
       let Some(code) = image.read(site, 0xA0) else {

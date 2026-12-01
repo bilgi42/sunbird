@@ -132,7 +132,7 @@ fn locate_hd(ix: &Index<'_>) -> Found<HdGate> {
 fn locate_perks(ix: &Index<'_>) -> Found<(usize, u8, u8)> {
    let users: BTreeSet<usize> = ix
       .image
-      .find_bytes(&TABLE_HEAD)
+      .find_data(&TABLE_HEAD)
       .into_iter()
       .flat_map(|table| ix.loads_of(table..table + TABLE_LEN))
       .filter_map(|(site, _)| Some(ix.function(site)?.start))
