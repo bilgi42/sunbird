@@ -32,6 +32,10 @@ use std::{
       BTreeSet,
    },
    fmt::Write,
+   panic::{
+      self,
+      AssertUnwindSafe,
+   },
    path::{
       Path,
       PathBuf,
@@ -45,10 +49,13 @@ use std::{
       PoisonError,
       Weak,
       atomic::{
+         AtomicBool,
          AtomicU64,
+         AtomicUsize,
          Ordering,
       },
    },
+   thread,
    time::{
       Duration,
       Instant,
@@ -93,6 +100,10 @@ pub const OWNED: u64 = 1 << 63;
 
 /// Thread CPU time instantiation may use.
 const INSTANTIATE_BUDGET: Duration = Duration::from_secs(5);
+
+/// Threads that compile plugins at once on a cold start, at most, which
+/// bounds its peak memory: the 39 bundled plugins peak at 87 MB on 8.
+const COMPILERS: usize = 8;
 
 /// Restarts after a trap, in order. A plugin that traps once more stays off.
 const BACKOFF: [Duration; 3] = [
@@ -356,6 +367,75 @@ fn hash(value: &impl std::hash::Hash) -> u64 {
 }
 
 impl Host {
+   /// Compiles the plugins in `found` whose code isn't cached yet, several at
+   /// once, so [`Self::load_installed`] finds each one cached and starts them
+   /// in order, as closely spaced as on a warm start.
+   fn compile_missing(&self, found: &BTreeMap<String, std::io::Result<Vec<u8>>>) {
+      // Android loads plugins in the library's constructor, under the linker's
+      // lock, which a compiler panic unwinding on another thread would wait on
+      // forever while the constructor waits for that thread.
+      if cfg!(target_os = "android") {
+         return;
+      }
+      // Largest first, so the slowest compile never starts last.
+      let mut plugins = found
+         .iter()
+         .filter_map(|(name, bytes)| Some((name, bytes.as_ref().ok()?)))
+         .collect::<Vec<_>>();
+      plugins.sort_by_key(|(_, bytes)| std::cmp::Reverse(bytes.len()));
+      let threads = thread::available_parallelism()
+         .map_or(1, std::num::NonZero::get)
+         .min(COMPILERS)
+         .min(plugins.len());
+      if threads < 2 {
+         return;
+      }
+      // Without a cache the load loop would compile every plugin again.
+      if let Err(err) = std::fs::create_dir_all(&self.cache) {
+         log::warn!(
+            "wasm: no code cache at {}, compiling plugins one at a time: {err}",
+            self.cache.display()
+         );
+         return;
+      }
+      let next = AtomicUsize::new(0);
+      let unwritable = AtomicBool::new(false);
+      // The threads hash the plugins too, which is all a warm start does here.
+      let work = || {
+         while let Some((name, bytes)) = plugins.get(next.fetch_add(1, Ordering::Relaxed)) {
+            // The load loop turns these away before compiling them.
+            if unwritable.load(Ordering::Relaxed) || vet(name, bytes).is_err() {
+               continue;
+            }
+            let cached = self.cache_path(bytes);
+            if !cached.exists() {
+               // The load loop compiles a plugin that fails or panics here
+               // again, and reports it there after the plugins before it
+               // have started.
+               let built =
+                  panic::catch_unwind(AssertUnwindSafe(|| self.build(name, bytes, &cached)));
+               // A cache that takes no file would have the loop compile
+               // every plugin a second time.
+               if matches!(built, Ok(Ok(_))) && !cached.exists() {
+                  unwritable.store(true, Ordering::Relaxed);
+               }
+            }
+         }
+      };
+      thread::scope(|scope| {
+         for _ in 0..threads {
+            // A thread the OS refuses leaves its share to the others, or to
+            // the load loop.
+            if let Err(err) = thread::Builder::new()
+               .name("sunbird-wasm-compile".to_owned())
+               .spawn_scoped(scope, work)
+            {
+               log::warn!("wasm: could not start a compile thread: {err}");
+            }
+         }
+      });
+   }
+
    /// Compiles `bytes`, or loads the cached code for them.
    fn compile(&self, name: &str, bytes: &[u8]) -> Result<Component, WasmError> {
       let cached = self.cache_path(bytes);
@@ -441,19 +521,7 @@ impl Host {
       name: &str,
       bytes: &[u8],
    ) -> Result<(Manifest, Component, BTreeSet<Permission>), WasmError> {
-      let manifest = manifest(bytes).ok_or_else(|| {
-         WasmError::Manifest {
-            name: name.to_owned(),
-         }
-      })?;
-      if let Some(min) = &manifest.min_sunbird
-         && crate::update::outdated(min)
-      {
-         return Err(WasmError::TooOld {
-            name: name.to_owned(),
-            min:  min.clone(),
-         });
-      }
+      let manifest = vet(name, bytes)?;
       let component = self.compile(name, bytes)?;
       let grants = self.grants(name, &component)?;
       let pre = self.linker.instantiate_pre(&component).map_err(|err| {
@@ -676,6 +744,10 @@ impl Host {
          found.insert(name.to_owned(), std::fs::read(&path));
       }
       let mut saved = SavedChoices::read(choices_path);
+      // No plugin starts without its choices, so none is compiled for nothing.
+      if saved.is_ok() {
+         self.compile_missing(&found);
+      }
       let mut names = Vec::new();
       for (name, bytes) in found {
          let loaded = bytes
@@ -1031,6 +1103,25 @@ pub fn grants_of(name: &str, bytes: &[u8]) -> Result<Permissions, WasmError> {
 #[must_use]
 pub fn version_of(bytes: &[u8]) -> Option<String> {
    manifest(bytes)?.version
+}
+
+/// The manifest of `bytes`, or why this Sunbird can't run them as plugin
+/// `name`.
+fn vet(name: &str, bytes: &[u8]) -> Result<Manifest, WasmError> {
+   let manifest = manifest(bytes).ok_or_else(|| {
+      WasmError::Manifest {
+         name: name.to_owned(),
+      }
+   })?;
+   if let Some(min) = &manifest.min_sunbird
+      && crate::update::outdated(min)
+   {
+      return Err(WasmError::TooOld {
+         name: name.to_owned(),
+         min:  min.clone(),
+      });
+   }
+   Ok(manifest)
 }
 
 /// Reads the `sunbird:manifest` custom section, which the core module carries
