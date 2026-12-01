@@ -1730,7 +1730,7 @@ dependencies = [
 [[package]]
 name = "sunhook-sys"
 version = "0.1.0"
-source = "git+https://github.com/sunbird-tools/sunhook#c95fa167783417f4a0df8de804d8dc273ee222f6"
+source = "git+https://github.com/sunbird-tools/sunhook#3f1f6232a29b8211eb9acdd0ed1b1a8e5e4b7c7f"
 dependencies = [
  "cc",
  "libc",
