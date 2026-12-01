@@ -675,6 +675,7 @@ impl Host {
          };
          found.insert(name.to_owned(), std::fs::read(&path));
       }
+      let mut saved = SavedChoices::read(choices_path);
       let mut names = Vec::new();
       for (name, bytes) in found {
          let loaded = bytes
@@ -684,7 +685,18 @@ impl Host {
                   message: err.to_string(),
                }
             })
-            .and_then(|bytes| self.load(&name, bytes, choices(choices_path, &name)?));
+            .and_then(|bytes| {
+               let choices = saved
+                  .as_mut()
+                  .map(|saved| saved.take(&name))
+                  .map_err(|message| {
+                     WasmError::Start {
+                        name:    name.clone(),
+                        message: message.clone(),
+                     }
+                  })?;
+               self.load(&name, bytes, choices)
+            });
          match loaded {
             Ok(()) => names.push(name),
             Err(err) => log::error!("{err}, loading the other plugins"),
@@ -922,7 +934,7 @@ pub struct Choices {
    chosen:  BTreeMap<String, Chosen>,
 }
 
-#[derive(serde::Deserialize)]
+#[derive(Default, serde::Deserialize)]
 struct SavedChoices {
    #[serde(default)]
    disabled: BTreeSet<String>,
@@ -932,34 +944,52 @@ struct SavedChoices {
    settings: BTreeMap<String, BTreeMap<String, Chosen>>,
 }
 
-/// Plugin `name`'s entry in the choices file the JS engine keeps. A file that
-/// exists but can't be read is an error, and one that doesn't parse gets the
-/// defaults, as in the JS engine.
+impl SavedChoices {
+   /// The choices file the JS engine keeps. A file that exists but can't be
+   /// read is an error, and one that doesn't parse gets the defaults, as in
+   /// the JS engine.
+   fn read(path: &Path) -> Result<Self, String> {
+      match std::fs::read(path) {
+         Ok(bytes) => {
+            Ok(serde_json::from_slice(&bytes).unwrap_or_else(|err| {
+               log::warn!(
+                  "wasm: {} does not parse, plugins get their defaults: {err}",
+                  path.display()
+               );
+               Self::default()
+            }))
+         },
+         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+         Err(err) => Err(format!("{}: {err}", path.display())),
+      }
+   }
+
+   /// Takes plugin `name`'s entry.
+   fn take(&mut self, name: &str) -> Choices {
+      let enabled = if self.disabled.contains(name) {
+         Some(false)
+      } else if self.enabled.contains(name) {
+         Some(true)
+      } else {
+         None
+      };
+      Choices {
+         enabled,
+         chosen: self.settings.remove(name).unwrap_or_default(),
+      }
+   }
+}
+
+/// Plugin `name`'s entry in the choices file the JS engine keeps.
 pub fn choices(path: &Path, name: &str) -> Result<Choices, WasmError> {
-   let bytes = match std::fs::read(path) {
-      Ok(bytes) => bytes,
-      Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Choices::default()),
-      Err(err) => {
-         return Err(WasmError::Start {
-            name:    name.to_owned(),
-            message: format!("{}: {err}", path.display()),
-         });
-      },
-   };
-   let Ok(mut saved) = serde_json::from_slice::<SavedChoices>(&bytes) else {
-      return Ok(Choices::default());
-   };
-   let enabled = if saved.disabled.contains(name) {
-      Some(false)
-   } else if saved.enabled.contains(name) {
-      Some(true)
-   } else {
-      None
-   };
-   Ok(Choices {
-      enabled,
-      chosen: saved.settings.remove(name).unwrap_or_default(),
-   })
+   SavedChoices::read(path)
+      .map(|mut saved| saved.take(name))
+      .map_err(|message| {
+         WasmError::Start {
+            name: name.to_owned(),
+            message,
+         }
+      })
 }
 
 /// What a component would be granted as plugin `name`.
