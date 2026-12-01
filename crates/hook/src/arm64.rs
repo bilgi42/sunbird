@@ -536,8 +536,7 @@ fn with_index<T>(image: &Image<'_>, f: impl FnOnce(&RefIndex) -> T) -> Option<T>
       .as_ref()
       .is_some_and(|idx| idx.base == base && idx.exec_bytes == exec_bytes);
    if !matches {
-      let mut refs = build_ref_index(image, base, max_end)?;
-      refs.sort_unstable();
+      let refs = build_ref_index(image, base, max_end)?;
       *guard = Some(RefIndex {
          base,
          exec_bytes,
@@ -635,7 +634,7 @@ fn veneer_target(image: &Image<'_>, target: usize) -> Option<usize> {
 fn build_ref_index(image: &Image<'_>, base: usize, max_end: usize) -> Option<Vec<u64>> {
    let veneer = |target: usize| veneer_target(image, target);
    let veneer: &(dyn Fn(usize) -> Option<usize> + Sync) = &veneer;
-   let mut all = Vec::new();
+   let mut runs = Vec::new();
    for segment in image.segments.iter().filter(|segment| segment.executable) {
       let words = segment.bytes.as_chunks::<4>().0;
       let chunks = words.len().div_ceil(CHUNK_WORDS);
@@ -660,6 +659,7 @@ fn build_ref_index(image: &Image<'_>, base: usize, max_end: usize) -> Option<Vec
                         found.push((u64::from(t_rva) << 32) | u64::from(s_rva));
                      }
                   });
+                  found.sort_unstable();
                   found
                })
             })
@@ -669,14 +669,9 @@ fn build_ref_index(image: &Image<'_>, base: usize, max_end: usize) -> Option<Vec
             .map(|handle| handle.join().ok())
             .collect()
       });
-      let parts = parts?;
-      let total: usize = parts.iter().map(Vec::len).sum();
-      all.reserve(total);
-      for part in parts {
-         all.extend(part);
-      }
+      runs.extend(parts?);
    }
-   Some(all)
+   Some(crate::sorted::join(runs))
 }
 
 /// `(site, target)` for every `adrp` pair (`add` or load) and direct branch in
