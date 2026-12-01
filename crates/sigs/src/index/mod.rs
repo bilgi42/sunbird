@@ -23,6 +23,7 @@ use std::{
 use phoenix_hook::{
    arm64::Insn,
    image::Image,
+   sorted,
 };
 
 pub use crate::index::op::{
@@ -164,16 +165,29 @@ impl<'img> Index<'img> {
    /// A call target outside every listed function starts one, which ends at
    /// the next listed start.
    fn add_leaves(&mut self) {
-      let mut tables = self.build_tables(&self.functions);
-      let mut leaves = tables
-         .calls
-         .0
-         .iter()
-         .map(|&r| self.base + (r >> 32) as usize)
-         .filter(|&target| self.function(target).is_none() && self.image.is_code(target))
-         .collect::<Vec<usize>>();
-      leaves.sort_unstable();
-      leaves.dedup();
+      let tables = self.build_tables(&self.functions);
+      // The calls are sorted by target, so one walk along the sorted functions
+      // finds each target's function.
+      let (mut leaves, mut listed, mut previous) = (Vec::new(), 0, None);
+      for r in &tables.calls.0 {
+         let target = self.base + (r >> 32) as usize;
+         if previous.replace(target) == Some(target) {
+            continue;
+         }
+         while self
+            .functions
+            .get(listed)
+            .is_some_and(|&(start, _)| start <= target)
+         {
+            listed += 1;
+         }
+         let inside = listed
+            .checked_sub(1)
+            .is_some_and(|last| target < self.functions[last].1);
+         if !inside && self.image.is_code(target) {
+            leaves.push(target);
+         }
+      }
       let mut added = Vec::with_capacity(leaves.len());
       for (at, &start) in leaves.iter().enumerate() {
          let next_listed = self.functions[self
@@ -193,14 +207,15 @@ impl<'img> Index<'img> {
             added.push((start, end));
          }
       }
-      let more = self.build_tables(&added);
-      for (into, from) in [
-         (&mut tables.calls, more.calls),
-         (&mut tables.addrs, more.addrs),
-      ] {
-         into.0.extend(from.0);
-         into.0.sort_unstable();
+      if added.is_empty() {
+         drop(self.tables.set(tables));
+         return;
       }
+      let more = self.build_tables(&added);
+      let tables = Tables {
+         calls: Refs(sorted::join(vec![tables.calls.0, more.calls.0])),
+         addrs: Refs(sorted::join(vec![tables.addrs.0, more.addrs.0])),
+      };
       self.functions.extend(added);
       self.functions.sort_unstable();
       drop(self.tables.set(tables));
@@ -265,8 +280,7 @@ impl<'img> Index<'img> {
          let target = u32::try_from(target.checked_sub(self.base)?).ok()?;
          Some(u64::from(target) << 32 | u64::from(site))
       };
-      let (mut calls, mut addrs) = (Vec::new(), Vec::new());
-      for (part_calls, part_addrs) in across(functions, |part| {
+      let (calls, addrs): (Vec<_>, Vec<_>) = across(functions, |part| {
          let (mut calls, mut addrs) = (Vec::new(), Vec::new());
          for &(start, end) in part {
             for step in op::decode_refs(self.image, self.isa, start, end) {
@@ -282,16 +296,15 @@ impl<'img> Index<'img> {
                }
             }
          }
+         calls.sort_unstable();
+         addrs.sort_unstable();
          (calls, addrs)
-      }) {
-         calls.extend(part_calls);
-         addrs.extend(part_addrs);
-      }
-      calls.sort_unstable();
-      addrs.sort_unstable();
+      })
+      .into_iter()
+      .unzip();
       Tables {
-         calls: Refs(calls),
-         addrs: Refs(addrs),
+         calls: Refs(sorted::join(calls)),
+         addrs: Refs(sorted::join(addrs)),
       }
    }
 
