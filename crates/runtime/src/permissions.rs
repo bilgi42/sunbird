@@ -251,6 +251,16 @@ pub fn url_hosts(url: &str) -> Option<BTreeSet<UrlHost>> {
    Some(readings(rest)).filter(|found| !found.is_empty())
 }
 
+/// Whether `url` starts `http://` or `https://`. Discord reads any other text
+/// it draws as an image as a path to one of its own assets.
+#[must_use]
+pub fn web_url(url: &str) -> bool {
+   ["http://", "https://"].iter().any(|scheme| {
+      url.get(..scheme.len())
+         .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
+   })
+}
+
 /// The first host name `url` reaches, for messages.
 #[must_use]
 pub fn url_host(url: &str) -> Option<String> {
@@ -542,5 +552,14 @@ mod tests {
       let http = Permissions::Declared(BTreeSet::from([Permission::Http]));
       assert!(http.image("https://example.org/cover.png"));
       assert!(http.image("h\nttps://example.org/cover.png"));
+   }
+
+   #[test]
+   fn only_web_urls_count_as_pictures() {
+      assert!(web_url("https://example.com/a.png"));
+      assert!(web_url("HTTP://example.com/a.png"));
+      assert!(!web_url("//example.com/a.png"));
+      assert!(!web_url("images/folder.png"));
+      assert!(!web_url("http:"));
    }
 }

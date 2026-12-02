@@ -66,6 +66,7 @@ use crate::{
    permissions::{
       Links,
       Permission,
+      web_url,
    },
    wasm::{
       Guest,
@@ -1439,13 +1440,14 @@ static MOUNTS: Mutex<BTreeMap<u64, Mount>> = Mutex::new(BTreeMap::new());
 
 pub struct Node(pub(crate) Arc<Mutex<NodeData>>);
 
-/// A mounted button, a held shortcut or an open page, which comes down when
-/// dropped.
+/// A mounted button, a held shortcut, an open page or a folder picture, which
+/// comes down when dropped.
 pub enum Mounted {
    Button(u64),
    Shortcut(u64),
    DoubleTap(u64),
    Page(u64),
+   FolderIcon(u64),
 }
 
 impl Mounted {
@@ -1471,6 +1473,11 @@ impl Drop for Mounted {
          },
          Self::DoubleTap(id) => actions::remove_tap(id),
          Self::Page(id) => pages::close(id),
+         Self::FolderIcon(id) => {
+            if let Some(platform) = crate::platform() {
+               platform.unmount(id);
+            }
+         },
       }
    }
 }
@@ -1974,6 +1981,28 @@ impl ui::Host for Guest {
       self
          .table
          .push(Mounted::DoubleTap(id))
+         .map_err(|_| ui::UiError::Failed)
+   }
+
+   fn set_folder_icon(
+      &mut self,
+      folder: u64,
+      url: String,
+   ) -> Result<Resource<Mounted>, ui::UiError> {
+      if !web_url(&url) {
+         return Err(ui::UiError::Invalid);
+      }
+      if !self.plugin.permissions.image(&url) {
+         return Err(ui::UiError::Refused);
+      }
+      let platform = crate::platform().ok_or(ui::UiError::NotOnThisPlatform)?;
+      let id = next_id();
+      platform
+         .set_folder_icon(id, folder, &url)
+         .map_err(refusal)?;
+      self
+         .table
+         .push(Mounted::FolderIcon(id))
          .map_err(|_| ui::UiError::Failed)
    }
 
