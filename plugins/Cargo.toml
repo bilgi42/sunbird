@@ -4,6 +4,7 @@ members  = [
   "blur-nsfw",
   "clear-urls",
   "collapse-channels",
+  "custom-folder-icons",
   "dearrow",
   "desktop-themes",
   "disable-call-idle",

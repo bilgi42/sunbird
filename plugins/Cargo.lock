@@ -49,6 +49,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "custom-folder-icons"
+version = "1.0.0"
+dependencies = [
+ "sunbird-sdk",
+]
+
+[[package]]
 name = "dearrow"
 version = "0.3.0"
 dependencies = [

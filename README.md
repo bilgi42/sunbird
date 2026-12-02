@@ -95,6 +95,7 @@ The bundled plugins live in [`plugins/`](plugins/). CI bundles them with esbuild
 | Plugin | What it does |
 |---|---|
 | [`collapse-channels`](plugins/collapse-channels) | Collapses the channel list to the server rail and brings it back, from a header button or a shortcut |
+| [`custom-folder-icons`](plugins/custom-folder-icons) | Shows a picture from a link in place of a server folder's grid of server icons (Desktop) |
 | [`desktop-themes`](plugins/desktop-themes) | Live `.theme.css` themes on Desktop Phoenix |
 | [`hide-composer-buttons`](plugins/hide-composer-buttons) | Hides extra buttons in the message bar (Gift, Voice Message, etc.) |
 | [`no-accidental-calls`](plugins/no-accidental-calls) | Hides the call buttons at the top of a DM, so a stray tap can't ring someone |
