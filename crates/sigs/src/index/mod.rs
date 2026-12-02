@@ -785,16 +785,26 @@ impl<'ix> Func<'ix> {
    /// here replaced by the stub's own callers.
    #[must_use]
    pub fn flat_callers(&self) -> Funcs<'ix> {
-      let sites = self.ix.call_sites(self.start).into_iter().flat_map(|site| {
-         let stub = self.ix.function(site).filter(|caller| {
-            self
-               .ix
-               .outlined(caller.start, 12)
-               .is_some_and(|steps| steps.last().map(|step| step.op) == Some(Op::Jump(self.start)))
-         });
-         stub.map_or_else(|| vec![site], |stub| self.ix.call_sites(stub.start))
-      });
-      self.ix.funcs(sites)
+      self.ix.funcs(self.flat_call_sites())
+   }
+
+   /// The sites calling this function, each arm64 outlined stub that ends in
+   /// a jump here standing for the stub's own call sites.
+   #[must_use]
+   pub fn flat_call_sites(&self) -> Vec<usize> {
+      self
+         .ix
+         .call_sites(self.start)
+         .into_iter()
+         .flat_map(|site| {
+            let stub = self.ix.function(site).filter(|caller| {
+               self.ix.outlined(caller.start, 12).is_some_and(|steps| {
+                  steps.last().map(|step| step.op) == Some(Op::Jump(self.start))
+               })
+            });
+            stub.map_or_else(|| vec![site], |stub| self.ix.call_sites(stub.start))
+         })
+         .collect()
    }
 
    /// The function after this one in the image.

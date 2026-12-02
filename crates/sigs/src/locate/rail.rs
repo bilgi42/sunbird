@@ -351,7 +351,7 @@ fn until_written(steps: &[Step], reg: Reg) -> &[Step] {
 
 /// The one function loading `key`. Ids sit back to back without a NUL, so
 /// this counts loads of the id's first byte, as `counts` does.
-fn loader(ix: &Index<'_>, key: &[u8]) -> Found<usize> {
+pub(crate) fn loader(ix: &Index<'_>, key: &[u8]) -> Found<usize> {
    let name = String::from_utf8_lossy(key);
    let mut funcs = ix
       .text(key)
