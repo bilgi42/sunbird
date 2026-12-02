@@ -214,6 +214,11 @@ interface ui {
    enum tap-modifier { ctrl, shift }
    /// Requires this key on desktop (Ctrl means Command on macOS). Touch gestures ignore it.
    add-double-tap-with-modifier: func(tag: u32, modifier: option<tap-modifier>) -> result<mounted, ui-error>;
+   /// Draws the `http` or `https` picture at `url` in place of a server folder's grid of server
+   /// icons while the folder is collapsed, until the result is dropped. `folder` is the folder's
+   /// id from the user's `guild_folders` settings. The latest picture set for a folder shows, and
+   /// until it loads the folder keeps what it drew last. Desktop only.
+   set-folder-icon: func(folder: u64, url: string) -> result<mounted, ui-error>;
    toast: func(text: string);
    /// A banner inside Discord naming the plugin, or a system notification where Discord shows
    /// none. It closes after a few seconds unless `sticky`.

@@ -110,6 +110,10 @@ use phoenix_sigs::{
          self,
          DmRow,
       },
+      scale_fade::{
+         self,
+         ScaleFade,
+      },
       selectable::{
          self,
          Selectable,
@@ -298,6 +302,18 @@ pub static SERVER_TOOLTIP: Locator<Tooltip> =
    Locator::new("server_tooltip::tooltip", |ix| server_tooltip::tooltip(ix));
 pub static MESSAGE_ROW: Locator<MessageRow> =
    Locator::new("message::message_row", |ix| message::message_row(ix));
+pub static SCALE_FADE: Locator<ScaleFade> =
+   Locator::new("scale_fade::scale_fade", |ix| scale_fade::scale_fade(ix));
+#[cfg(any(x86_desktop, arm64_desktop))]
+pub static FOLDER_GRID: Locator<locate::folder_icon::FolderGrid> =
+   Locator::new("folder_icon::folder_grid", |ix| {
+      let interactivity = GPUI_LAYOUTS.get(ix)?.div.interactivity_size;
+      // The name and arguments `gpui::locate_img` saves this under.
+      let img = get("image::img_builders", || {
+         locate::image::img_builders(ix, interactivity)
+      })?;
+      locate::folder_icon::folder_grid(ix, img.new)
+   });
 
 /// Runs the slowest locators this build has no saved result for on every
 /// core, before any hook changes the code they read, so their call sites find
@@ -335,6 +351,9 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
       &SERVER_TOOLTIP,
       #[cfg(x86_desktop)]
       &MESSAGE_ROW,
+      // Reads the server list entry's body, which `server_list` hooks.
+      #[cfg(any(x86_desktop, arm64_desktop))]
+      &FOLDER_GRID,
    ];
    let missing = cache().as_ref().map(|cache| {
       locators

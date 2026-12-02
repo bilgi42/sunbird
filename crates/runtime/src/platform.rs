@@ -561,6 +561,14 @@ pub trait Platform: Sync {
 
    fn unmount(&self, _id: u64) {}
 
+   /// Draws the picture at `url`, an `http(s)` URL the plugin may load, in
+   /// place of server folder `folder`'s icons as picture `id`, until
+   /// [`Self::unmount`] takes `id` down. The latest picture for a folder
+   /// shows.
+   fn set_folder_icon(&self, _id: u64, _folder: u64, _url: &str) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
    /// Takes `shortcut` from Discord as wasm shortcut `id`. A press reaches
    /// [`crate::wasm_button_pressed`].
    fn add_shortcut(&self, _id: u64, _shortcut: ShortcutSpec) -> Result<(), UiRefusal> {
