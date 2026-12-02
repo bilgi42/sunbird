@@ -1,12 +1,7 @@
-//! Plugin pictures in place of a collapsed server folder's grid of server
-//! icons, for wasm `ui.set-folder-icon`.
-//!
-//! A detour on the grid has Discord build the folder's tile with no servers,
-//! then pushes one image layer over it. The tile's color, shape and unread
-//! badge come from that same call and stay Discord's. The folder's voice and
-//! stream badge comes from its servers, so it goes too. Discord keeps the image
-//! a layer drew last until the new one loads, so a link that never loads leaves
-//! the picture before it, or the first server's icon at the picture's size.
+//! Pictures in place of a collapsed server folder's icons. The detour has
+//! Discord draw the tile with no servers, which also drops the voice badge,
+//! then pushes one image layer. Until a link loads, the layer keeps the image
+//! it drew last, or the first server's icon.
 
 use std::{
    ffi::c_void,
@@ -42,14 +37,12 @@ use phoenix_sigs::{
 
 use crate::accessories;
 
-/// The folder's tile in pixels, which the picture covers while the tile's
-/// mask rounds it.
+/// The tile's mask rounds the picture.
 const TILE: u16 = 48;
 
-// Every one is over 16 bytes, so each C ABI returns it through a hidden slot
-// (`x8` on arm64, the first argument on x86-64), as Discord's own functions
-// do. Layers pack at a 0x38 stride, and Linux x86-64's grid keeps a mask at 8
-// past a 16-byte boundary, so none needs more than 8.
+// Each is over 16 bytes, so every C ABI returns it through a hidden slot as
+// Discord does. Linux x86-64 keeps a mask 8 past a 16-byte boundary, so none
+// is aligned past 8.
 #[repr(C, align(8))]
 struct Mask([u8; MASK_BYTES]);
 
@@ -65,7 +58,7 @@ struct Layer {
 #[repr(C, align(8))]
 struct Id([u8; ID_BYTES]);
 
-// `FolderGrid::fields` accepts a grid only for buffers of these sizes.
+// `FolderGrid::check` accepts a grid only for buffers of these sizes.
 const _: () = assert!(
    size_of::<Mask>() == MASK_BYTES
       && size_of::<Source>() == SOURCE_BYTES
@@ -73,11 +66,8 @@ const _: () = assert!(
       && size_of::<Id>() == ID_BYTES
 );
 
-/// The grid: `ElementId`, color, the folder's servers and their count, the
-/// mention badge, the slide, two words passed through, and `cx`. Win64 passes
-/// the slide in the stack slot after the badge's, so it goes there; arm64 and
-/// System V pass it in a float register wherever it sits. Hooked plainly,
-/// since `crate::hook_sret` would take `x7` (`cx`) on arm64.
+/// Win64 passes the slide in the stack slot after the badge, so it sits
+/// there. Hooked plainly, since `crate::hook_sret` would take `cx` in `x7`.
 type GridFn = unsafe extern "C" fn(
    *const u8,
    *const u8,
@@ -89,22 +79,17 @@ type GridFn = unsafe extern "C" fn(
    usize,
    *mut c_void,
 ) -> Mask;
-/// `BlobMask::layer(self, layer) -> BlobMask`, moving both.
 type LayerFn = unsafe extern "C" fn(*mut Mask, *mut Layer) -> Mask;
-/// `<ImageSource as From<&str>>::from`, which copies the string.
 type SourceFn = unsafe extern "C" fn(*const u8, usize) -> Source;
-/// `ElementId::from((name, id))`, the id a folder's grid is named with.
 type FolderIdFn = unsafe extern "C" fn(*const u8, usize, u64) -> Id;
 
-/// The pictures set, as picture id, the integer in the `ElementId` of the
-/// folder it is on, and its URL, oldest first. A folder shows its latest, so
-/// removing that one shows the one before.
+/// Picture id, folder `ElementId` key and URL, oldest first. A folder shows
+/// its latest.
 static ICONS: RwLock<Vec<(u64, u64, Arc<str>)>> = RwLock::new(Vec::new());
-/// Whether [`ICONS`] holds any, read before every grid draws.
+/// Read before every grid draws.
 static ANY: AtomicBool = AtomicBool::new(false);
 static HOOKED: OnceLock<Hooked> = OnceLock::new();
 
-/// The grid's trampoline and what drawing a picture takes.
 struct Hooked {
    original:  GridFn,
    layer:     LayerFn,
@@ -114,8 +99,7 @@ struct Hooked {
    image:     u16,
 }
 
-/// Hooks the folder grid from [`crate::prepare`], before `server_list` hooks
-/// the entry the locator reads.
+/// Runs before `server_list` hooks the entry the locator reads.
 pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    let found = crate::located::FOLDER_GRID.get(ix).and_then(|found| {
       let id = found.check(Isa::HOST, || Ok(crate::located::SCALE_FADE.get(ix)?.layout))?;
@@ -129,7 +113,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       },
    };
    // SAFETY: the locator found these with these signatures on this build,
-   // and `fields` checked the sizes they return by value.
+   // and `check` matched the sizes they return by value.
    let (layer, source, folder_id) = unsafe {
       (
          std::mem::transmute::<usize, LayerFn>(found.layer),
@@ -160,8 +144,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    log::info!("folder icons: hooked the folder grid @ {:#x}", found.grid);
 }
 
-/// Shows `url` on folder `folder` as picture `id`, replacing the picture `id`
-/// showed before, and redraws. False when the grid is not hooked.
+/// False when the grid is not hooked.
 pub fn set(id: u64, folder: u64, url: &str) -> bool {
    let Some(key) = HOOKED.get().and_then(|hooked| hooked.key(folder)) else {
       return false;
@@ -187,7 +170,7 @@ pub fn remove(id: u64) {
 }
 
 impl Hooked {
-   /// The integer in folder `folder`'s `ElementId`, as Discord builds it.
+   /// The key in folder `folder`'s `ElementId`.
    fn key(&self, folder: u64) -> Option<u64> {
       // SAFETY: `folder_id` builds an `ElementId` named by `FOLDER`, a static,
       // into a slot larger than any `ElementId`.
@@ -200,8 +183,6 @@ impl Hooked {
       Some(u64::from_ne_bytes(key.try_into().ok()?))
    }
 
-   /// The picture set for the folder `id` names, and its layer built but for
-   /// the source.
    fn picked(&self, id: *const u8, slide: f32) -> Option<(Arc<str>, Layer)> {
       let at = &self.id;
       // SAFETY: Discord hands the folder's live `ElementId`, inside which the
@@ -222,7 +203,6 @@ impl Hooked {
    }
 }
 
-/// A layer drawing an image over the tile, its source still empty.
 fn layer(image: u16, slide: f32) -> Layer {
    #[expect(
       clippy::cast_possible_truncation,
@@ -242,9 +222,8 @@ fn layer(image: u16, slide: f32) -> Layer {
    layer
 }
 
-/// Discord's grid, or with a picture set for the folder, its tile without
-/// servers and the picture over it. Discord's code is called once either
-/// way: past the tile, nothing located could drop the mask.
+/// Calls Discord's grid once either way, since nothing located could drop a
+/// second mask.
 unsafe extern "C" fn grid(
    id: *const u8,
    color: *const u8,

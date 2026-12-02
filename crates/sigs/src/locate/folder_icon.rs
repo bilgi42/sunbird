@@ -1,10 +1,5 @@
-//! What draws a collapsed server folder's grid of server icons, and what a
-//! hook needs to draw one picture there instead.
-//!
-//! The grid is a `mana_gpui` `BlobMask`: the folder's color and shape, its
-//! unread badge, and a layer per server icon, pushed through
-//! `BlobMask::layer`. A layer is an `ImageSource`, then `u16`s: its kind, four
-//! corner radii, its offset and its size.
+//! The `BlobMask` a collapsed server folder draws its servers' icons into,
+//! one layer each, and what a hook needs to draw one picture there instead.
 
 use crate::{
    Found,
@@ -28,49 +23,37 @@ use crate::{
    one,
 };
 
-/// The folder's voice and stream badge, which the grid and the folder being
-/// dragged load.
 pub const MEDIA_BADGE: &[u8] = b"guild-folder-media-badge";
-/// The name in a folder's `ElementId`.
 pub const FOLDER: &[u8] = b"folder";
 /// How far past the layer's start its kind is looked for.
 const MAX_SOURCE: isize = 0x40;
-/// The places that draw the grid, all in the function drawing a folder: one
-/// for a collapsed folder and one while it opens.
+/// One for a collapsed folder and one while it opens.
 const GRID_SITES: usize = 2;
 
-/// A collapsed folder's grid and what replacing its icons takes.
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct FolderGrid {
    /// `fn(out: &mut BlobMask, id: &ElementId, color: &(u32, Hsla), guilds:
    /// *const Arc<Guild>, count: usize, badge: &Badge, slide: f32, usize,
-   /// usize, cx) -> out`, the grid of the first four servers' icons. Win64
-   /// passes `slide` in its stack slot between `badge` and the two words.
+   /// usize, cx) -> out`.
    pub grid:      usize,
    /// `BlobMask::layer(out: &mut BlobMask, self: &mut BlobMask, layer:
-   /// &Layer) -> out`, which moves `self` into `out` with `layer` added.
+   /// &Layer) -> out`, moving `self` into `out`.
    pub layer:     usize,
-   /// How many integer arguments [`Self::grid`] takes, the slot included, from
-   /// the highest stack slot it reads, `None` when it reads none. A float
-   /// argument counts only where Win64 gives it a slot.
+   /// Integer arguments [`Self::grid`] takes, from the highest stack slot it
+   /// reads. A float counts only where Win64 gives it a slot.
    pub args:      Option<usize>,
-   /// The bytes of a `BlobMask`, which [`Self::layer`] moves.
    pub mask_size: usize,
    pub layout:    LayerLayout,
-   /// `<ImageSource as From<&str>>::from(out, ptr, len) -> out`: a URL, or an
-   /// asset path when the string parses as none.
+   /// `<ImageSource as From<&str>>::from(out, ptr, len) -> out`, which reads
+   /// a string that parses as no URL as an asset path.
    pub source:    usize,
-   /// `fn(out: &mut ElementId, name: *const u8, len: usize, id: u64) -> out`,
-   /// the id a folder's grid is named with, its integer a hash of the id.
+   /// `fn(out: &mut ElementId, name: *const u8, len: usize, id: u64) -> out`.
    pub folder_id: usize,
-   /// Read off [`Self::folder_id`] on x86-64 only. arm64 builds set the tag
-   /// in an outlined stub that also calls the hasher, which the walk cannot
-   /// see into, and `scale_fade` reads the same layout there.
+   /// x86-64 only. arm64 sets the tag in an outlined stub the walk cannot see
+   /// into, and `scale_fade` reads the same layout there.
    pub id:        Option<IdLayout>,
 }
 
-/// Where an `ElementId` keeps the tag of the variant [`FolderGrid::folder_id`]
-/// builds, and its integer.
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct IdLayout {
    pub tag_at: usize,
@@ -78,40 +61,30 @@ pub struct IdLayout {
    pub key_at: usize,
 }
 
-/// A layer as the grid writes it: the `ImageSource`, then [`FIELDS`] `u16`s,
-/// its kind, four corner radii, its offset and its size.
+/// A layer is its `ImageSource`, then [`FIELDS`] `u16`s: its kind, four
+/// corner radii, its offset and its size.
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct LayerLayout {
-   /// The bytes [`FolderGrid::layer`] copies.
+   /// The bytes [`FolderGrid::layer`] reads.
    pub size:   usize,
-   /// The bytes of the `ImageSource`.
    pub source: usize,
-   /// The kind of an image.
    pub image:  u16,
 }
 
-/// The `u16`s after a layer's source.
 pub const FIELDS: usize = 9;
-/// The bytes of a `BlobMask`, which the grid and the layer push return by
-/// value, so a hook's buffer for one must be exactly this.
+/// Returned by value, so a hook's buffer must be exactly this.
 pub const MASK_BYTES: usize = 0x1E0;
-/// The bytes of an `ImageSource`, a layer's start.
 pub const SOURCE_BYTES: usize = 0x20;
-/// Room for a layer, 0x38 bytes on the build this was read from.
+/// A layer is 0x38 bytes on the builds read so far.
 pub const LAYER_BYTES: usize = 0x40;
-/// Room for an `ElementId`, whose size nothing locates.
+/// Nothing locates an `ElementId`'s size.
 pub const ID_BYTES: usize = 0x80;
 
 impl FolderGrid {
-   /// Where a hook drawing over this grid with buffers of [`MASK_BYTES`],
-   /// [`SOURCE_BYTES`], [`LAYER_BYTES`] and [`ID_BYTES`] reads a folder's
-   /// `ElementId`, or why it can't on `isa`. `fade` gives the layout where
-   /// [`Self::id`] is `None`.
-   ///
-   /// The hook forwards ten arguments, which Win64 gives each a register or
-   /// stack slot, System V passes with the slide in `xmm0` and the last three
-   /// on the stack, and arm64 passes in registers. A build that adds one reads
-   /// one more, so the hook stays off there.
+   /// The `ElementId` layout a hook with the buffer sizes above reads, from
+   /// `fade` where [`Self::id`] is `None`. Win64 gives each of the ten
+   /// arguments a slot, System V puts the slide in `xmm0` and three on the
+   /// stack, and arm64 uses registers, so a build adding one fails here.
    pub fn check(&self, isa: Isa, fade: impl FnOnce() -> Found<ScaleFadeLayout>) -> Found<IdLayout> {
       let args = match isa {
          Isa::X86_64 { win64: true } => Some(10),
@@ -160,8 +133,7 @@ impl FolderGrid {
    }
 }
 
-/// A store into the frame, at its offset from the entry stack pointer, with
-/// its width and the constant it writes when the walk knows it.
+/// A store at an offset from the entry stack pointer.
 #[derive(Clone, Copy)]
 struct Put {
    at:    isize,
@@ -169,15 +141,9 @@ struct Put {
    value: Option<u64>,
 }
 
-/// Finds the grid, the layer push it makes, the layer's layout, and what
-/// builds a source and a folder's id. `img_new` is `img(&str)` from
-/// [`crate::locate::image::img_builders`].
-///
-/// The grid is the loader of [`MEDIA_BADGE`] that the one loader of
-/// [`rail::FOLDER`] calls (the server list's entry, or from build 2383 its
-/// callee), and only that function calls it, from [`GRID_SITES`] places. Its
-/// one call taking a layer built in its frame, a kind and six `u16`s then a
-/// square size, is the push.
+/// The grid is the loader of [`MEDIA_BADGE`] that only the loader of
+/// [`rail::FOLDER`] calls, from [`GRID_SITES`] places. `img_new` is
+/// `img(&str)` from [`crate::locate::image::img_builders`].
 pub fn folder_grid(ix: &Index<'_>, img_new: usize) -> Found<FolderGrid> {
    let folders = rail::loader(ix, rail::FOLDER)?;
    let mut loaders = ix
@@ -229,9 +195,7 @@ pub fn folder_grid(ix: &Index<'_>, img_new: usize) -> Found<FolderGrid> {
    })
 }
 
-/// The push in `grid` and the layer layout its stores show: the call taking
-/// a frame slot in its second argument, the slot holding, from where the
-/// source ends, a constant kind, six more `u16`s, and a square size.
+/// The one call in `grid` taking a frame slot that holds a layer.
 fn layer_push(ix: &Index<'_>, grid: usize) -> Found<(usize, LayerLayout)> {
    let isa = ix.isa;
    let (Some(out), Some(this), Some(arg)) = (isa.slot(), isa.slot_arg(0), isa.slot_arg(1)) else {
@@ -304,9 +268,8 @@ fn layer_push(ix: &Index<'_>, grid: usize) -> Found<(usize, LayerLayout)> {
    }
 }
 
-/// Every layout `puts` give a layer at `slot`. A field holds the last store
-/// touching any of its bytes, and only when that store covers exactly it,
-/// since a wider or shifted one leaves a value the walk does not rebuild.
+/// A field holds the last store touching it only when that store covers
+/// exactly it, since the walk does not rebuild a wider or shifted one.
 fn layer_layouts(puts: &[Put], slot: isize) -> Vec<LayerLayout> {
    let at = |offset: isize, size: u8| {
       let (start, end) = (slot + offset, slot + offset + isize::from(size));
@@ -337,9 +300,8 @@ fn layer_layouts(puts: &[Put], slot: isize) -> Vec<LayerLayout> {
       .collect()
 }
 
-/// How many bytes of a layer `push` reads, and the size of the `BlobMask` it
-/// moves: its loads through the layer pointer, and the constant length of its
-/// one copy from `self` into the return slot, a call or a tail jump.
+/// The bytes of a layer `push` reads, and the constant length of its one copy
+/// of `self` into the return slot, the `BlobMask`'s size.
 fn push_sizes(ix: &Index<'_>, push: usize) -> Found<(usize, usize)> {
    let isa = ix.isa;
    let (Some(out), Some(this), Some(layer)) = (isa.slot(), isa.slot_arg(0), isa.slot_arg(1)) else {
@@ -382,13 +344,9 @@ fn push_sizes(ix: &Index<'_>, push: usize) -> Found<(usize, usize)> {
    Ok((read, mask))
 }
 
-/// `<ImageSource as From<&str>>::from`, the call `img(&str)` builds its source
-/// with.
-///
-/// It is the one call taking the string and a frame slot that writes
-/// `bytes`, a source's size, through that slot. x86-64 builds also leave the
-/// string in the argument registers across the element state's constructor,
-/// which writes another size.
+/// The one call `img(&str)` hands its string and a frame slot that writes
+/// `bytes` through the slot. x86-64 also passes the string to the element
+/// state's constructor, which writes another size.
 fn source_from_str(ix: &Index<'_>, img_new: usize, bytes: usize) -> Found<usize> {
    let isa = ix.isa;
    let (Some(out), Some(ptr), Some(len)) = (isa.slot(), isa.slot_arg(0), isa.slot_arg(1)) else {
@@ -434,8 +392,8 @@ fn source_from_str(ix: &Index<'_>, img_new: usize, bytes: usize) -> Found<usize>
    )
 }
 
-/// How far `steps` reach past `reg` through its loads, or its stores when
-/// `stores`, and `None` when one reaches before it or none reaches past it.
+/// How far loads, or stores when `stores`, reach past `reg`. `None` when one
+/// reaches before it.
 fn reach(isa: Isa, steps: &[Step], reg: Reg, stores: bool) -> Option<usize> {
    let mut end = 0;
    let mut before = false;
@@ -463,8 +421,7 @@ fn reach(isa: Isa, steps: &[Step], reg: Reg, stores: bool) -> Option<usize> {
    usize::try_from(end).ok().filter(|&end| !before && end > 0)
 }
 
-/// What `folders` builds the grid's id with: the call taking [`FOLDER`],
-/// whose result is the id the grid gets.
+/// The call in `folders` building the grid's id from [`FOLDER`].
 fn folder_id(ix: &Index<'_>, folders: usize, grid: usize) -> Found<usize> {
    let isa = ix.isa;
    let (Some(out), Some(ptr), Some(len)) = (isa.slot(), isa.slot_arg(0), isa.slot_arg(1)) else {
@@ -497,9 +454,8 @@ fn folder_id(ix: &Index<'_>, folders: usize, grid: usize) -> Found<usize> {
    one("the folder id the grid is named with", &ctors)
 }
 
-/// Where `ctor` writes an `ElementId`'s tag and integer through its slot: the
-/// one constant byte, and the one word stored straight from a call's return,
-/// the hash.
+/// The tag is the one constant byte `ctor` writes through its slot, and the
+/// key the one word stored straight from a call's return, the hash.
 fn id_layout(ix: &Index<'_>, ctor: usize) -> Found<IdLayout> {
    let isa = ix.isa;
    let slot = isa.slot().ok_or("no return slot register")?;
@@ -546,7 +502,6 @@ fn id_layout(ix: &Index<'_>, ctor: usize) -> Found<IdLayout> {
    })
 }
 
-/// The constant `value` holds, when the walk knows it.
 fn known(value: Value, regs: &Regs) -> Option<u64> {
    match value {
       Value::Imm(value) => Some(value),
@@ -568,8 +523,6 @@ mod tests {
 
    const SLOT: isize = -0x100;
 
-   /// A layer at `SLOT` as the grid writes it: an image kind, four corners, an
-   /// offset, then a 0x13 px square.
    fn layer() -> Vec<Put> {
       let put = |at: isize, size: u8, value: u64| {
          Put {
