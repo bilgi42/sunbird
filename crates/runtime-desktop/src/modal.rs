@@ -2257,9 +2257,7 @@ fn install_transitions(ix: &LazyIndex<'_>) {
    }
 
    if !crate::X86_CODE {
-      match crate::located::get("scale_fade::scale_fade", || {
-         phoenix_sigs::locate::scale_fade::scale_fade(ix)
-      }) {
+      match crate::located::SCALE_FADE.get(ix) {
          Ok(sf) => {
             match sret_wrap(sf.into_any) {
                Ok(into_any) => {

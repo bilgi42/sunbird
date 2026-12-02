@@ -77,6 +77,8 @@ pub struct Desktop<'js> {
    pub composer_buttons: RefCell<Vec<(u64, String, Function<'js>)>>,
    /// `phoenix.ui.addServerListButton` presses by id and plugin.
    pub rail_buttons:     RefCell<Vec<(u64, String, Function<'js>)>>,
+   /// `phoenix.ui.setServerFolderIcon` pictures.
+   pub folder_icons:     RefCell<Vec<ui::FolderIcon>>,
    /// `phoenix.ui.addShortcut` handlers by id and plugin.
    pub shortcuts:        RefCell<Vec<(u64, String, Shortcut, Function<'js>)>>,
    /// `phoenix.ui.addUserPanel` panels by id and plugin.
@@ -118,8 +120,8 @@ fn unload_server_tooltips(registry: &Desktop<'_>, name: &str) {
 /// Drops the accessories, member decorations, server tooltip lines, context
 /// menu actions, open page callbacks, banners, emoji pick handlers, hidden
 /// counts, call idle holds, avatar viewer unlocks, sidebar collapses, forward
-/// stays, header, composer and server list buttons and shortcuts `name`
-/// registered and redraws Discord without them.
+/// stays, header, composer and server list buttons, folder pictures and
+/// shortcuts `name` registered and redraws Discord without them.
 pub fn unload(ctx: &Ctx<'_>, name: &str) {
    let Some(registry) = ctx.userdata::<Desktop<'_>>() else {
       return;
@@ -192,6 +194,7 @@ pub fn unload(ctx: &Ctx<'_>, name: &str) {
 
    ui::unload_composer_buttons(&registry, name);
    ui::unload_rail_buttons(&registry, name);
+   ui::unload_folder_icons(&registry, name);
 
    registry
       .shortcuts
