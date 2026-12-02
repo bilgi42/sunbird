@@ -1034,14 +1034,15 @@ pub const LOCATORS: &[Locator] = &[
          let found = folder_icon::folder_grid(ix, img.new)?;
          found.fields(ix.isa, || Ok(scale_fade::scale_fade(ix)?.layout))?;
          Ok(format!(
-            "grid {} (args {:?}), layer {:#x} (mask {:#x}), source {:#x}, folder id {:#x}, {:x?}, \
-             {:x?}",
+            "grid {} (args {:?}), layer {:#x} (mask {:#x}), source {:#x}, folder id {:#x} \
+             (writes {:#x}), {:x?}, {:x?}",
             hookable(ix, found.grid)?,
             found.args,
             found.layer,
             found.mask_size,
             found.source,
             found.folder_id,
+            found.id_bytes,
             found.layout,
             found.id
          ))

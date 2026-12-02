@@ -259,7 +259,7 @@ impl Hooked {
    /// The integer in folder `folder`'s `ElementId`, as Discord builds it.
    fn key(&self, folder: u64) -> Option<u64> {
       // SAFETY: `folder_id` builds an `ElementId` named by `FOLDER`, a static,
-      // into a slot larger than any `ElementId`.
+      // into a slot of `ID_BYTES`, which `fields` checked it writes no further.
       let id = unsafe { (self.folder_id)(FOLDER.as_ptr(), FOLDER.len(), folder) };
       let at = &self.at.id;
       if *id.0.get(at.tag_at)? != at.tag {
