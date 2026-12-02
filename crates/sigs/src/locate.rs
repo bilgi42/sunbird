@@ -28,6 +28,8 @@ pub mod favorite_media;
 #[cfg(desktop_locators)]
 pub mod serde_layout;
 #[cfg(desktop_locators)]
+pub mod folder_icon;
+#[cfg(desktop_locators)]
 pub mod forward;
 #[cfg(desktop_locators)]
 pub mod gateway;
@@ -1020,6 +1022,29 @@ pub const LOCATORS: &[Locator] = &[
       families: DESKTOP,
       run:      |ix| {
          hookable(ix, rail::item(ix)?)
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "server folder grid",
+      families: DESKTOP,
+      run:      |ix| {
+         let layouts = gpui_layout::gpui_layouts(ix, &gpui::gpui(ix)?)?;
+         let img = image::img_builders(ix, layouts.div.interactivity_size)?;
+         let found = folder_icon::folder_grid(ix, img.new)?;
+         found.fields(ix.isa, || Ok(scale_fade::scale_fade(ix)?.layout))?;
+         Ok(format!(
+            "grid {} (args {:?}), layer {:#x} (mask {:#x}), source {:#x}, folder id {:#x}, {:x?}, \
+             {:x?}",
+            hookable(ix, found.grid)?,
+            found.args,
+            found.layer,
+            found.mask_size,
+            found.source,
+            found.folder_id,
+            found.layout,
+            found.id
+         ))
       },
    },
    #[cfg(desktop_locators)]
