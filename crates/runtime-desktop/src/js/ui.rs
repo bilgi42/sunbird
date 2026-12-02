@@ -29,13 +29,9 @@ use phoenix_runtime::{
       },
       checked_icon,
       granted,
-      image_allowed,
       restart_budget,
    },
-   permissions::{
-      url_host,
-      web_url,
-   },
+   permissions::url_host,
    store::{
       self,
       Cell,
@@ -70,7 +66,6 @@ use crate::{
    counts::Count,
    double_click,
    emoji,
-   folder_icons,
    forward,
    holds::{
       self,
@@ -1935,93 +1930,6 @@ pub fn unload_rail_buttons(registry: &Desktop<'_>, plugin: &str) {
    server_list::remove(&gone);
 }
 
-/// A picture `plugin` set on folder `folder` with
-/// `phoenix.ui.setServerFolderIcon`, shown as picture `id`.
-pub struct FolderIcon {
-   id:     u64,
-   plugin: String,
-   folder: u64,
-}
-
-/// `phoenix.ui.setServerFolderIcon`: the picture at `icon.url` in place of
-/// folder `folder`'s server icons, replacing the one this plugin set on it
-/// before, or none with `icon` null. A no-op where the grid is not hooked.
-fn set_server_folder_icon<'js>(
-   ctx: &Ctx<'js>,
-   plugin: &str,
-   folder: &str,
-   icon: Option<Object<'js>>,
-) -> rquickjs::Result<()> {
-   static NEXT_ICON: AtomicU64 = AtomicU64::new(1);
-
-   let Ok(folder) = folder.parse::<u64>() else {
-      return Err(Exception::throw_type(
-         ctx,
-         "setServerFolderIcon: folderId is the folder's id as a decimal string",
-      ));
-   };
-   let url = icon.map(|icon| icon.get::<_, String>("url")).transpose()?;
-   if let Some(url) = &url {
-      if !web_url(url) {
-         return Err(Exception::throw_type(
-            ctx,
-            "setServerFolderIcon: the picture needs an http or https URL",
-         ));
-      }
-      if !image_allowed(ctx, plugin, url) {
-         return Err(Exception::throw_type(
-            ctx,
-            &format!(
-               "{}: images off Discord's CDN need http on the plugin's // @permissions line",
-               url_host(url).as_deref().unwrap_or("setServerFolderIcon")
-            ),
-         ));
-      }
-   }
-   let Some(registry) = ctx.userdata::<Desktop<'js>>() else {
-      return Ok(());
-   };
-   let mut icons = registry.folder_icons.borrow_mut();
-   let earlier = icons
-      .iter()
-      .position(|icon| icon.plugin == plugin && icon.folder == folder)
-      .map(|at| icons.remove(at).id);
-   match url {
-      Some(url) => {
-         let id = earlier.unwrap_or_else(|| NEXT_ICON.fetch_add(1, Ordering::Relaxed));
-         if folder_icons::set(id, folder, &url) {
-            icons.push(FolderIcon {
-               id,
-               plugin: plugin.to_owned(),
-               folder,
-            });
-         }
-      },
-      None => {
-         if let Some(id) = earlier {
-            folder_icons::remove(&[id]);
-         }
-      },
-   }
-   Ok(())
-}
-
-/// Drops the folder pictures `plugin` set.
-pub fn unload_folder_icons(registry: &Desktop<'_>, plugin: &str) {
-   let mut gone = Vec::new();
-   registry
-      .folder_icons
-      .borrow_mut()
-      .retain(|icon| {
-         let held = icon.plugin == plugin;
-         if held {
-            gone.push(icon.id);
-         }
-         !held
-      });
-   folder_icons::remove(&gone);
-}
-
 /// Runs the `onPress` of server list button `id`.
 pub fn press_server_list_button(engine: &Engine, id: u64) {
    engine.with(|ctx| {
@@ -2425,16 +2333,6 @@ pub fn desktop_ui_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<
       Function::new(ctx.clone(), move |ctx: Ctx<'js>, options: Object<'js>| {
          add_server_list_button(&ctx, &rail_owner, &options)
       })?,
-   )?;
-   let folder_owner = plugin.to_owned();
-   ui.set(
-      "setServerFolderIcon",
-      Function::new(
-         ctx.clone(),
-         move |ctx: Ctx<'js>, folder: String, icon: Option<Object<'js>>| {
-            set_server_folder_icon(&ctx, &folder_owner, &folder, icon)
-         },
-      )?,
    )?;
 
    let action_owner = plugin.to_owned();

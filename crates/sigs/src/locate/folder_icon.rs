@@ -17,6 +17,7 @@ use crate::{
       Value,
       flow::{
          self,
+         Regs,
          Val,
       },
    },
@@ -77,26 +78,20 @@ pub struct IdLayout {
    pub key_at: usize,
 }
 
-/// Where a layer keeps its fields, as the grid writes them.
+/// A layer as the grid writes it: the `ImageSource`, then [`FIELDS`] `u16`s,
+/// its kind, four corner radii, its offset and its size.
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct LayerLayout {
    /// The bytes [`FolderGrid::layer`] copies.
-   pub size:    usize,
-   /// The `ImageSource`, at the layer's start, is this many bytes.
-   pub source:  usize,
-   /// Where the kind sits, and the kind of an image.
-   pub kind:    usize,
-   pub image:   u16,
-   /// Where the four corner radii start.
-   pub corners: usize,
-   /// Where the offset in the tile starts, `x` then `y`.
-   pub origin:  usize,
-   /// Where the size starts, width then height.
-   pub extent:  usize,
-   /// How wide and high the grid draws each icon.
-   pub icon:    u16,
+   pub size:   usize,
+   /// The bytes of the `ImageSource`.
+   pub source: usize,
+   /// The kind of an image.
+   pub image:  u16,
 }
 
+/// The `u16`s after a layer's source.
+pub const FIELDS: usize = 9;
 /// The bytes of a `BlobMask`, which the grid and the layer push return by
 /// value, so a hook's buffer for one must be exactly this.
 pub const MASK_BYTES: usize = 0x1E0;
@@ -107,38 +102,17 @@ pub const LAYER_BYTES: usize = 0x40;
 /// Room for an `ElementId`, whose size nothing locates.
 pub const ID_BYTES: usize = 0x80;
 
-/// Where a hook writes a layer's fields and reads a folder's `ElementId`.
-#[derive(Clone, Copy, Debug)]
-pub struct GridFields {
-   pub layer: LayerFields,
-   pub id:    IdLayout,
-}
-
-/// Where a hook writes a layer's fields, as offsets past its source.
-#[derive(Clone, Copy, Debug)]
-pub struct LayerFields {
-   pub kind:    usize,
-   pub image:   u16,
-   pub corners: usize,
-   pub origin:  usize,
-   pub extent:  usize,
-}
-
 impl FolderGrid {
    /// Where a hook drawing over this grid with buffers of [`MASK_BYTES`],
-   /// [`SOURCE_BYTES`], [`LAYER_BYTES`] and [`ID_BYTES`] finds its fields, or
-   /// why it can't on `isa`. `fade` gives the `ElementId` layout where
+   /// [`SOURCE_BYTES`], [`LAYER_BYTES`] and [`ID_BYTES`] reads a folder's
+   /// `ElementId`, or why it can't on `isa`. `fade` gives the layout where
    /// [`Self::id`] is `None`.
    ///
    /// The hook forwards ten arguments, which Win64 gives each a register or
    /// stack slot, System V passes with the slide in `xmm0` and the last three
    /// on the stack, and arm64 passes in registers. A build that adds one reads
    /// one more, so the hook stays off there.
-   pub fn fields(
-      &self,
-      isa: Isa,
-      fade: impl FnOnce() -> Found<ScaleFadeLayout>,
-   ) -> Found<GridFields> {
+   pub fn check(&self, isa: Isa, fade: impl FnOnce() -> Found<ScaleFadeLayout>) -> Found<IdLayout> {
       let args = match isa {
          Isa::X86_64 { win64: true } => Some(10),
          Isa::X86_64 { win64: false } => Some(9),
@@ -158,34 +132,13 @@ impl FolderGrid {
          ));
       }
       let layout = &self.layout;
-      if layout.source != SOURCE_BYTES || layout.size <= SOURCE_BYTES || layout.size > LAYER_BYTES {
+      if layout.source != SOURCE_BYTES || layout.size > LAYER_BYTES {
          return Err(format!(
             "a layer is {:#x} bytes from a {:#x} byte source, not up to {LAYER_BYTES:#x} from \
              {SOURCE_BYTES:#x}",
             layout.size, layout.source
          ));
       }
-      let field = |at: usize, len: usize| {
-         at.checked_sub(SOURCE_BYTES)
-            .filter(|past| {
-               past
-                  .checked_add(len)
-                  .is_some_and(|end| end <= layout.size - SOURCE_BYTES)
-            })
-            .ok_or_else(|| {
-               format!(
-                  "a layer field at {at:#x} is outside its {:#x} bytes",
-                  layout.size
-               )
-            })
-      };
-      let layer = LayerFields {
-         kind:    field(layout.kind, 2)?,
-         image:   layout.image,
-         corners: field(layout.corners, 8)?,
-         origin:  field(layout.origin, 4)?,
-         extent:  field(layout.extent, 4)?,
-      };
       let id = if let Some(id) = self.id {
          id
       } else {
@@ -203,7 +156,7 @@ impl FolderGrid {
             ));
          }
       }
-      Ok(GridFields { layer, id })
+      Ok(id)
    }
 }
 
@@ -254,14 +207,13 @@ pub fn folder_grid(ix: &Index<'_>, img_new: usize) -> Found<FolderGrid> {
 
    let (layer, mut layout) = layer_push(ix, grid)?;
    let (size, mask_size) = push_sizes(ix, layer)?;
-   if size < layout.extent + 4 {
+   let least = layout.source + 2 * FIELDS;
+   if size < least {
       return Err(format!(
-         "{layer:#x} copies {size:#x} bytes of a layer sized at {:#x} or more",
-         layout.extent + 4
+         "{layer:#x} copies {size:#x} bytes of a layer sized at {least:#x} or more"
       ));
    }
    layout.size = size;
-   let source = source_from_str(ix, img_new, layout.source)?;
    let folder_id = folder_id(ix, folders, grid)?;
    Ok(FolderGrid {
       grid,
@@ -269,7 +221,7 @@ pub fn folder_grid(ix: &Index<'_>, img_new: usize) -> Found<FolderGrid> {
       layer,
       mask_size,
       layout,
-      source,
+      source: source_from_str(ix, img_new, layout.source)?,
       folder_id,
       id: (ix.isa != Isa::Aarch64)
          .then(|| id_layout(ix, folder_id))
@@ -290,17 +242,6 @@ fn layer_push(ix: &Index<'_>, grid: usize) -> Found<(usize, LayerLayout)> {
    let mut found = Vec::new();
    flow::walk(isa, &steps, |_, step, regs| {
       let val = |reg: Reg| regs[usize::from(reg)];
-      let known = |value: Value| {
-         match value {
-            Value::Imm(value) => Some(value),
-            Value::Reg(reg) => {
-               match val(reg) {
-                  Val::Imm(value) => Some(value),
-                  _ => None,
-               }
-            },
-         }
-      };
       match step.op {
          Op::Store {
             value,
@@ -312,7 +253,7 @@ fn layer_push(ix: &Index<'_>, grid: usize) -> Found<(usize, LayerLayout)> {
                puts.push(Put {
                   at: at + offset,
                   size,
-                  value: known(value),
+                  value: known(value, regs),
                });
             }
          },
@@ -327,7 +268,7 @@ fn layer_push(ix: &Index<'_>, grid: usize) -> Found<(usize, LayerLayout)> {
                   puts.push(Put {
                      at: at + offset + past,
                      size,
-                     value: known(Value::Reg(reg)),
+                     value: known(Value::Reg(reg), regs),
                   });
                }
             }
@@ -387,16 +328,10 @@ fn layer_layouts(puts: &[Put], slot: isize) -> Vec<LayerLayout> {
          if width != height || width == 0 {
             return None;
          }
-         let source = usize::try_from(source).ok()?;
          Some(LayerLayout {
             size: 0,
-            source,
-            kind: source,
+            source: usize::try_from(source).ok()?,
             image,
-            corners: source + 2,
-            origin: source + 10,
-            extent: source + 14,
-            icon: u16::try_from(width).ok()?,
          })
       })
       .collect()
@@ -415,26 +350,8 @@ fn push_sizes(ix: &Index<'_>, push: usize) -> Found<(usize, usize)> {
    };
    let func = ix.func(push)?;
    let steps = func.steps();
-   let mut read = 0;
-   let mut before = false;
-   flow::follow(isa, &steps, layer, |step, holds| {
-      let (base, offset, bytes) = match step.op {
-         Op::Load {
-            base, offset, size, ..
-         } => (base, offset, isize::from(size)),
-         Op::LoadPair {
-            base, offset, size, ..
-         } => (base, offset, 2 * isize::from(size)),
-         _ => return,
-      };
-      if holds(base) {
-         before |= offset < 0;
-         read = read.max(offset + bytes);
-      }
-   });
-   if before {
-      return Err(format!("{push:#x} reads before the layer it is handed"));
-   }
+   let read = reach(isa, &steps, layer, false)
+      .ok_or_else(|| format!("{push:#x} reads no layer, or before it"))?;
    let calls_out = |step: &Step| {
       flow::calls(step)
          || matches!(step.op, Op::Jump(target) if !(func.start..func.end).contains(&target))
@@ -462,21 +379,16 @@ fn push_sizes(ix: &Index<'_>, push: usize) -> Found<(usize, usize)> {
    });
    let mask = one(&format!("the copy of self {push:#x} returns"), &lengths)?
       .ok_or_else(|| format!("{push:#x} copies self by no constant length"))?;
-   let read = usize::try_from(read)
-      .ok()
-      .filter(|&read| read > 0)
-      .ok_or_else(|| format!("{push:#x} reads no layer"))?;
    Ok((read, mask))
 }
 
 /// `<ImageSource as From<&str>>::from`, the call `img(&str)` builds its source
 /// with.
 ///
-/// It is the one call taking the string whose return slot no later call
-/// takes, since `img(&str)` moves the source into the element itself, and the
-/// only one writing `bytes`, a source's size, through that slot. x86-64
-/// builds also leave the string in the argument registers across the element
-/// state's constructor, whose slot a later call copies out.
+/// It is the one call taking the string and a frame slot that writes
+/// `bytes`, a source's size, through that slot. x86-64 builds also leave the
+/// string in the argument registers across the element state's constructor,
+/// which writes another size.
 fn source_from_str(ix: &Index<'_>, img_new: usize, bytes: usize) -> Found<usize> {
    let isa = ix.isa;
    let (Some(out), Some(ptr), Some(len)) = (isa.slot(), isa.slot_arg(0), isa.slot_arg(1)) else {
@@ -499,93 +411,56 @@ fn source_from_str(ix: &Index<'_>, img_new: usize, bytes: usize) -> Found<usize>
       .into_iter()
       .filter(|site| lens.contains(site))
       .collect::<Vec<_>>();
-   let mut candidates = Vec::<Taker>::new();
+   let mut sized = Vec::new();
    flow::walk(isa, &steps, |index, step, regs| {
-      if !flow::calls(step) {
-         return;
-      }
-      let val = |reg: Reg| regs[usize::from(reg)];
-      for reg in (0..).map_while(|n| isa.arg(n)).chain([out]) {
-         if let Val::Stack(at) = val(reg) {
-            for taker in candidates.iter_mut().filter(|taker| taker.slot == at) {
-               taker.passed_on = true;
-            }
-         }
-      }
       if let Op::Call(callee) = step.op
          && strings.contains(&index)
-         && let Val::Stack(slot) = val(out)
+         && matches!(regs[usize::from(out)], Val::Stack(_))
+         && ix
+            .func(callee)
+            .is_ok_and(|func| reach(isa, &func.steps(), out, true) == Some(bytes))
       {
-         candidates.push(Taker {
-            callee,
-            slot,
-            passed_on: false,
-         });
+         sized.push(callee);
       }
    });
-   let kept = candidates
-      .iter()
-      .filter(|taker| !taker.passed_on)
-      .map(|taker| taker.callee)
-      .collect::<Vec<_>>();
-   let source = one(
+   sized.sort_unstable();
+   sized.dedup();
+   one(
       &format!(
          "the source {img_new:#x} builds, of {} calls taking its string",
          strings.len()
       ),
-      &kept,
-   )?;
-   let mut sized = candidates
-      .iter()
-      .map(|taker| taker.callee)
-      .filter(|&callee| slot_extent(ix, callee).is_ok_and(|written| written == bytes))
-      .collect::<Vec<_>>();
-   sized.sort_unstable();
-   sized.dedup();
-   if sized != [source] {
-      return Err(format!(
-         "{img_new:#x} hands its string to {sized:x?} writing {bytes:#x} bytes, not only \
-          {source:#x}"
-      ));
-   }
-   Ok(source)
+      &sized,
+   )
 }
 
-/// A call `img(&str)` hands its string to, and the frame slot it returns in.
-struct Taker {
-   callee:    usize,
-   slot:      isize,
-   /// Whether a later call takes the slot.
-   passed_on: bool,
-}
-
-/// How far `func` writes through its return slot, past the slot's start.
-fn slot_extent(ix: &Index<'_>, func: usize) -> Found<usize> {
-   let slot = ix.isa.slot().ok_or("no return slot register")?;
+/// How far `steps` reach past `reg` through its loads, or its stores when
+/// `stores`, and `None` when one reaches before it or none reaches past it.
+fn reach(isa: Isa, steps: &[Step], reg: Reg, stores: bool) -> Option<usize> {
    let mut end = 0;
    let mut before = false;
-   flow::follow(ix.isa, &ix.func(func)?.steps(), slot, |step, holds| {
-      let (base, offset, bytes) = match step.op {
+   flow::follow(isa, steps, reg, |step, holds| {
+      let (store, base, offset, bytes) = match step.op {
+         Op::Load {
+            base, offset, size, ..
+         } => (false, base, offset, isize::from(size)),
          Op::Store {
             base, offset, size, ..
-         } => (base, offset, isize::from(size)),
+         } => (true, base, offset, isize::from(size)),
+         Op::LoadPair {
+            base, offset, size, ..
+         } => (false, base, offset, 2 * isize::from(size)),
          Op::StorePair {
             base, offset, size, ..
-         } => (base, offset, 2 * isize::from(size)),
+         } => (true, base, offset, 2 * isize::from(size)),
          _ => return,
       };
-      if holds(base) {
+      if store == stores && holds(base) {
          before |= offset < 0;
          end = end.max(offset + bytes);
       }
    });
-   if before {
-      return Err(format!("{func:#x} writes before its return slot"));
-   }
-   usize::try_from(end)
-      .ok()
-      .filter(|&end| end > 0)
-      .ok_or_else(|| format!("{func:#x} writes nothing through its return slot"))
+   usize::try_from(end).ok().filter(|&end| !before && end > 0)
 }
 
 /// What `folders` builds the grid's id with: the call taking [`FOLDER`],
@@ -652,16 +527,7 @@ fn id_layout(ix: &Index<'_>, ctor: usize) -> Found<IdLayout> {
       } = step.op
          && through.contains(&index)
       {
-         let known = match value {
-            Value::Imm(value) => Some(value),
-            Value::Reg(reg) => {
-               match regs[usize::from(reg)] {
-                  Val::Imm(value) => Some(value),
-                  _ => None,
-               }
-            },
-         };
-         match (value, size, known) {
+         match (value, size, known(value, regs)) {
             (_, 1, Some(tag)) => tags.push((offset, tag)),
             (Value::Reg(reg), 8, None) if reg == ret && returned => keys.push(offset),
             _ => {},
@@ -678,6 +544,19 @@ fn id_layout(ix: &Index<'_>, ctor: usize) -> Found<IdLayout> {
       key_at: usize::try_from(key_at)
          .map_err(|_| format!("{ctor:#x} writes a hash before its slot"))?,
    })
+}
+
+/// The constant `value` holds, when the walk knows it.
+fn known(value: Value, regs: &Regs) -> Option<u64> {
+   match value {
+      Value::Imm(value) => Some(value),
+      Value::Reg(reg) => {
+         match regs[usize::from(reg)] {
+            Val::Imm(value) => Some(value),
+            _ => None,
+         }
+      },
+   }
 }
 
 #[cfg(test)]
@@ -720,7 +599,7 @@ mod tests {
       });
       let layouts = layer_layouts(&puts, SLOT);
       assert_eq!(layouts.len(), 1);
-      assert_eq!((layouts[0].extent, layouts[0].icon), (0x2E, 0x30));
+      assert_eq!(layouts[0].source, 0x20);
    }
 
    #[test]

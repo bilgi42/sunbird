@@ -304,7 +304,6 @@ pub static MESSAGE_ROW: Locator<MessageRow> =
    Locator::new("message::message_row", |ix| message::message_row(ix));
 pub static SCALE_FADE: Locator<ScaleFade> =
    Locator::new("scale_fade::scale_fade", |ix| scale_fade::scale_fade(ix));
-#[cfg(any(x86_desktop, arm64_desktop))]
 pub static FOLDER_GRID: Locator<locate::folder_icon::FolderGrid> =
    Locator::new("folder_icon::folder_grid", |ix| {
       let interactivity = GPUI_LAYOUTS.get(ix)?.div.interactivity_size;
@@ -352,7 +351,6 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
       #[cfg(x86_desktop)]
       &MESSAGE_ROW,
       // Reads the server list entry's body, which `server_list` hooks.
-      #[cfg(any(x86_desktop, arm64_desktop))]
       &FOLDER_GRID,
    ];
    let missing = cache().as_ref().map(|cache| {

@@ -25,18 +25,7 @@ mod emoji;
 #[cfg(x86_desktop)]
 mod favorite_media;
 mod fetch;
-#[cfg(any(x86_desktop, arm64_desktop))]
 mod folder_icons;
-/// The folder grid is only located on Windows and Linux x86-64 and on macOS
-/// and Linux arm64, so elsewhere no folder gets a picture.
-#[cfg(not(any(x86_desktop, arm64_desktop)))]
-mod folder_icons {
-   pub const fn set(_id: u64, _folder: u64, _url: &str) -> bool {
-      false
-   }
-
-   pub const fn remove(_ids: &[u64]) {}
-}
 mod forward;
 mod gateway_send;
 mod gpui;
@@ -383,7 +372,6 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    }
    feature("counts", || counts::install(&image, &ix));
    feature("server_tooltip", || server_tooltip::install(&image, &ix));
-   #[cfg(any(x86_desktop, arm64_desktop))]
    feature("folder_icons", || folder_icons::install(&image, &ix));
    feature("server_list", || server_list::install(&image, &ix));
    feature("avatar_viewer", || avatar_viewer::install(&image, &ix));
@@ -775,14 +763,11 @@ impl Platform for Desktop {
          Some(MountSlot::ComposerActions) => buttons::remove(&[id]),
          Some(MountSlot::HeaderActions) => toolbar::remove(id),
          Some(MountSlot::ServerList) => server_list::remove(&[id]),
-         None => folder_icons::remove(&[id]),
+         None => folder_icons::remove(id),
       }
    }
 
    fn set_folder_icon(&self, id: u64, folder: u64, url: &str) -> Result<(), UiRefusal> {
-      if !cfg!(any(x86_desktop, arm64_desktop)) {
-         return Err(UiRefusal::NotOnThisPlatform);
-      }
       if folder_icons::set(id, folder, url) {
          Ok(())
       } else {
