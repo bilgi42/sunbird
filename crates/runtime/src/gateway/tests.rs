@@ -624,6 +624,28 @@ fn js_only_and_wasm_only_events_reach_only_their_hooks() {
 }
 
 #[test]
+fn a_wasm_only_event_does_not_wait_for_the_js_engine() {
+   let _serial = started();
+   let at = mark();
+   let state = STATE.get().expect("started");
+   let (held, release) = std::sync::mpsc::channel::<()>();
+   let busy = std::thread::scope(|scope| {
+      let engine = lock(&state.js);
+      scope.spawn(move || {
+         dispatch("GUILD_CREATE", br#"{"id":"20","name":"busy"}"#);
+         let _ = held.send(());
+      });
+      // Phoenix's handler gets the event while another thread holds the
+      // engine, as a long JS call would.
+      let done = release.recv_timeout(Duration::from_secs(2)).is_ok();
+      drop(engine);
+      done
+   });
+   assert!(busy, "the detour waited for the JS engine");
+   wait_for_line(at, "[probe-a] g1 ");
+}
+
+#[test]
 fn ready_runs_both_engines_through_intercept_without_a_copy() {
    let _serial = started();
    let at = mark();
