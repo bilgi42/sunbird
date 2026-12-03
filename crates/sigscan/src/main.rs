@@ -346,7 +346,7 @@ fn check(
                None => Err("no http transport".to_owned()),
             },
          );
-         report("notification gate", locate::notification_gate(ix).map(at));
+         report("access enforced", locate::access_enforced(ix).map(|func| at(func.start)));
          if abi == x86::Abi::SysV && !macho {
             report(
                "va scaler lookup",

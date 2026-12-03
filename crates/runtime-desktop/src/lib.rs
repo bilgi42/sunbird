@@ -539,25 +539,24 @@ fn open_access_gate(
 /// What opens beside the gate: message alerts a gated client drops, and on
 /// macOS the webview stacking hCaptcha needs.
 fn open_gate_extras(image: &Image<'static>, ix: &located::LazyIndex<'_>) {
-   if X86_CODE {
-      health::feature("notification_gate", || open_notification_gate(image, ix));
-   } else {
-      health::feature("notification_gate", || close_enforced(image, ix));
-      // Linux's webviews have no frame to order under.
-      #[cfg(target_os = "macos")]
+   health::feature("notification_gate", || close_enforced(image, ix));
+   // Linux's webviews have no frame to order under.
+   #[cfg(target_os = "macos")]
+   if !X86_CODE {
       health::feature("webview_pages", || keep_pages_over_frame(image, ix));
    }
 }
 
-/// Makes arm64's `client_access::enforced` answer false. `push_access` asks
-/// it without the access function and drops every message alert for a gated
-/// account, notifications and their sounds included.
+/// Makes `client_access::enforced` answer false, so no check drops message
+/// alerts for a gated account, notifications and their sounds included.
 fn close_enforced(image: &Image<'static>, ix: &located::LazyIndex<'_>) {
+   use phoenix_sigs::locate::{RETURN_FALSE, X86_RETURN_FALSE};
+   let answer: &[u8] = if X86_CODE { &X86_RETURN_FALSE } else { &RETURN_FALSE };
    let enforced = located::get("locate::access_enforced", || {
       phoenix_sigs::locate::access_enforced(ix).map(|func| func.start)
    });
    // SAFETY: as for the access function in `open_access_gate`.
-   match enforced.map(|at| unsafe { image.write_code(at, &phoenix_sigs::locate::RETURN_FALSE) }) {
+   match enforced.map(|at| unsafe { image.write_code(at, answer) }) {
       Ok(Ok(())) => log::info!("access gate: not enforced, message alerts are on"),
       Ok(Err(err)) => log::error!("access gate: {err}"),
       Err(err) => log::warn!("access gate: {err}, message alerts stay off"),
@@ -610,31 +609,6 @@ fn route_direct_calls(image: &Image<'static>) {
       "desktop: {hooked} of {} gateway handlers hooked for direct calls",
       handlers.len()
    );
-}
-
-/// Makes the `surfaces` notification provider decline message alerts, which it
-/// claims and returns empty on a gated client, so the planner's fallback builds
-/// the real one. The x86 counterpart of macOS's [`close_enforced`].
-fn open_notification_gate(image: &Image<'static>, ix: &located::LazyIndex<'_>) {
-   let decline: &[u8] = match phoenix_hook::x86::Abi::of(image) {
-      phoenix_hook::x86::Abi::SysV => &[0x31, 0xC0, 0xC3],
-      phoenix_hook::x86::Abi::Win64 => &[0x31, 0xC0, 0x90],
-   };
-   let gate = match crate::located::get("locate::notification_gate", || {
-      phoenix_sigs::locate::notification_gate(ix)
-   }) {
-      Ok(gate) => gate,
-      Err(err) => {
-         log::warn!("notification gate: {err}, leaving it");
-         return;
-      },
-   };
-   // SAFETY: Discord's own code, written from `DllMain` or the constructor
-   // before it runs.
-   match unsafe { image.write_code(gate, decline) } {
-      Ok(()) => log::info!("notification gate: open"),
-      Err(err) => log::error!("notification gate: {err}"),
-   }
 }
 
 /// Rewrites `build_expiry`'s state to its own "not expiring" path, so a build
