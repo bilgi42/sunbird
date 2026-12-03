@@ -1240,18 +1240,33 @@ impl<T: Send> discord_write::HostWithStore<T> for HasSelf<Guest> {
    }
 }
 
-/// A body as the guests see it: parsed when it is JSON, with its text.
-fn body_of(bytes: &[u8], writable: bool) -> (Lease, Body) {
-   let text = std::str::from_utf8(bytes).ok().map(str::to_owned);
-   let parsed = text
-      .as_deref()
+/// A body as a document the hooks share.
+#[derive(Clone)]
+struct BodyDoc {
+   doc:     Arc<Mutex<Doc>>,
+   /// Whether the body was JSON; when not, `doc` holds null.
+   is_json: bool,
+}
+
+/// `bytes` as a document.
+fn parse_body(bytes: &[u8]) -> BodyDoc {
+   let parsed = std::str::from_utf8(bytes)
+      .ok()
       .and_then(|text| serde_json::from_str::<Json>(text).ok());
-   let json = parsed.is_some();
-   let lease = Lease::new(&Doc::shared(parsed.unwrap_or(Json::Null)), writable);
+   BodyDoc {
+      is_json: parsed.is_some(),
+      doc:     Doc::shared(parsed.unwrap_or(Json::Null)),
+   }
+}
+
+/// A body as the guests see it: parsed when it is JSON, with its bytes.
+fn body_of(bytes: Arc<Vec<u8>>, writable: bool) -> (Lease, Body) {
+   let BodyDoc { doc, is_json } = parse_body(&bytes);
+   let lease = Lease::new(&doc, writable);
    let body = Body {
       root: lease.root(),
-      text,
-      json,
+      bytes,
+      json: is_json,
    };
    (lease, body)
 }
@@ -1296,7 +1311,7 @@ pub fn intercept_request(matched: &[u64], method: &str, path: &str, body: &[u8])
          continue;
       };
       let request = endpoint::request(method_enum, path);
-      let (lease, body) = body_of(&current, true);
+      let (lease, body) = body_of(Arc::new(current.clone()), true);
       let verdict = session.blocking(async |accessor, exports| {
          let Some(handler) = exports.discord_write.as_ref() else {
             return Ok(RequestVerdict::Keep);
@@ -1335,6 +1350,47 @@ pub fn intercept_request(matched: &[u64], method: &str, path: &str, body: &[u8])
    }
 }
 
+/// A response as the hooks so far left it, parsed once for all of them.
+struct Draft {
+   status:  i32,
+   bytes:   Arc<Vec<u8>>,
+   /// `bytes` parsed, once a hook needed them.
+   doc:     Option<BodyDoc>,
+   /// Whether an observer may still read `doc`, so the next writer edits a
+   /// copy.
+   lent:    bool,
+   vouched: Vouched,
+}
+
+impl Draft {
+   fn new(status: i32, body: Vec<u8>) -> Self {
+      Self {
+         status,
+         bytes: Arc::new(body),
+         doc: None,
+         lent: false,
+         vouched: Vouched::default(),
+      }
+   }
+
+   /// The document the next hook sees.
+   fn doc(&mut self, writes: bool) -> BodyDoc {
+      let body = match self.doc.take() {
+         Some(found) if writes && self.lent => {
+            BodyDoc {
+               doc:     Doc::shared(lock(&found.doc).parsed.clone()),
+               is_json: found.is_json,
+            }
+         },
+         Some(found) => found,
+         None => parse_body(&self.bytes),
+      };
+      self.lent = !writes;
+      self.doc = Some(body.clone());
+      body
+   }
+}
+
 /// Runs the wasm response hooks among `matched`, in order, and returns the
 /// response the client sees.
 #[must_use]
@@ -1356,14 +1412,25 @@ pub fn intercept_response(
       .filter(|watch| matched.contains(&watch.id) && endpoint::is(&watch.endpoint, path))
       .map(|watch| (watch.session.clone(), watch.tag, watch.writes))
       .collect::<Vec<_>>();
-   let (mut status, mut body) = (status, body);
+   let mut draft = Draft::new(status, body);
    for (session, tag, writes) in watches {
       let Some(session) = session.upgrade() else {
          continue;
       };
       let request = endpoint::request(method_enum, path);
-      let code = u16::try_from(status).unwrap_or(0);
-      let (lease, view) = body_of(&body, writes);
+      let code = u16::try_from(draft.status).unwrap_or(0);
+      let BodyDoc { doc, is_json } = draft.doc(writes);
+      // Observers can't edit, so only a writer clears the mark, and an
+      // observer still reading doesn't hold up the next hook.
+      if writes {
+         lock(&doc).changed = false;
+      }
+      let lease = Lease::new(&doc, writes);
+      let view = Body {
+         root: lease.root(),
+         bytes: Arc::clone(&draft.bytes),
+         json: is_json,
+      };
       let held = lease.clone();
       let (tx, rx) = mpsc::channel::<Option<discord::Response>>();
       session.run(Box::new(move |accessor, exports| {
@@ -1396,26 +1463,47 @@ pub fn intercept_response(
       if !writes {
          continue;
       }
-      let Ok(replaced) = rx.recv_timeout(crate::discord::TIMEOUT) else {
-         lease.end();
+      let replaced = rx.recv_timeout(crate::discord::TIMEOUT);
+      // A handler that timed out may still run, and its edits stop here.
+      lease.end();
+      let Ok(replaced) = replaced else {
+         // It may still read the tree, or hold its lock, so the next writer
+         // gets one of its own without waiting on it.
+         draft.doc = None;
          continue;
       };
-      let (code, text) = if let Some(replaced) = replaced {
-         (i32::from(replaced.status), replaced.body)
-      } else {
-         let Some(text) = edited(&lease) else {
-            continue;
-         };
-         (status, text)
+      let changed = lock(&doc).changed;
+      let (new_status, text, kept) = match replaced {
+         Some(replaced) => (i32::from(replaced.status), replaced.body, false),
+         None if !changed => continue,
+         None => {
+            let Some(text) = written(&lock(&doc).parsed) else {
+               log::warn!("[{}] dropped a response rewrite nested too deep", session.shared.name);
+               draft.doc = None;
+               continue;
+            };
+            (draft.status, text, true)
+         },
       };
-      if adds_foreign(&session.shared, &body, &text) {
+      if draft
+         .vouched
+         .added(&session.shared, &draft.bytes, &text)
+         .is_some()
+      {
          log::warn!("[{}] dropped a response rewrite adding a foreign host", session.shared.name);
+         if changed {
+            draft.doc = None;
+         }
          continue;
       }
-      status = code;
-      body = text.into_bytes();
+      if !kept {
+         draft.doc = None;
+      }
+      draft.status = new_status;
+      draft.bytes = Arc::new(text.into_bytes());
    }
-   (status, body)
+   let bytes = Arc::try_unwrap(draft.bytes).unwrap_or_else(|shared| (*shared).clone());
+   (draft.status, bytes)
 }
 
 impl From<crate::store::Cell> for stores::Cell {
@@ -2255,12 +2343,33 @@ pub fn pressed(id: u64) {
 
 #[cfg(test)]
 mod tests {
+   use std::sync::Arc;
+
    use super::{
+      Draft,
       Json,
       PanelButtonId,
       button_ids,
       written,
    };
+
+   #[test]
+   fn a_response_writer_never_edits_the_tree_an_observer_reads() {
+      let mut draft = Draft::new(200, br#"{"content":"hi"}"#.to_vec());
+      let seen = draft.doc(false);
+      assert!(seen.is_json);
+      let second = draft.doc(false);
+      assert!(Arc::ptr_eq(&seen.doc, &second.doc), "observers share it");
+      let writer = draft.doc(true);
+      assert!(
+         !Arc::ptr_eq(&seen.doc, &writer.doc),
+         "a writer after them gets a copy"
+      );
+      let next = draft.doc(true);
+      assert!(Arc::ptr_eq(&writer.doc, &next.doc), "writers pass it on");
+      let mut draft = Draft::new(200, b"not json".to_vec());
+      assert!(!draft.doc(true).is_json);
+   }
 
    /// A refused rewrite goes back to the accepted text by parsing it, which
    /// gives the hooks after it the tree that text was written from.
