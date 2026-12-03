@@ -10,7 +10,6 @@ crc32fast    = { workspace = true }
 flub         = { workspace = true }
 futures      = { workspace = true }
 log          = { workspace = true }
-memchr       = { workspace = true }
 phoenix-hook = { workspace = true }
 phoenix-sigs = { workspace = true }
 regress      = { workspace = true }

@@ -62,27 +62,9 @@ impl Color {
       Self { r, g, b, a }
    }
 
-   /// Packs channels as `0xAARRGGBB`.
-   #[must_use]
-   pub const fn to_argb_u32(self) -> u32 {
-      u32::from_be_bytes([self.a, self.r, self.g, self.b])
-   }
-
-   /// Unpacks `0xAARRGGBB`.
-   #[must_use]
-   pub const fn from_argb_u32(packed: u32) -> Self {
-      let [a, r, g, b] = packed.to_be_bytes();
-      Self { r, g, b, a }
-   }
-
    #[must_use]
    pub const fn with_alpha(self, a: u8) -> Self {
       Self { a, ..self }
-   }
-
-   #[must_use]
-   pub fn with_alpha_f32(self, a: f32) -> Self {
-      self.with_alpha(channel_to_u8(a))
    }
 
    #[must_use]

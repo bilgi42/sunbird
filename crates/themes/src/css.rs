@@ -535,15 +535,6 @@ fn push_capped(out: &mut String, piece: &str) {
    }
 }
 
-/// Resolves all `var(--name)` and `var(--name, fallback)` references inside
-/// `value` against `vars`, guarding against cycles, fan-out, and excessive
-/// nesting.
-#[must_use]
-pub fn resolve_vars(value: &str, vars: &BTreeMap<String, String>) -> String {
-   let mut resolver = VarResolver::new(vars);
-   resolver.expand_str(value, 0)
-}
-
 /// Resolves every custom property in `vars` once using memoized DFS with
 /// cycle detection and expansion/size budgets.
 #[must_use]

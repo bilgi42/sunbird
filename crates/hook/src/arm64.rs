@@ -162,10 +162,6 @@ pub enum Insn {
 pub mod cond {
    pub const EQ: u8 = 0;
    pub const NE: u8 = 1;
-   pub const HS: u8 = 2;
-   pub const LO: u8 = 3;
-   pub const HI: u8 = 8;
-   pub const LS: u8 = 9;
 }
 
 const fn sign_extend(value: u32, bits: u32) -> isize {
@@ -392,12 +388,6 @@ pub fn decode_all(code: &[u8], pc: usize) -> impl Iterator<Item = (usize, Insn)>
          let word = u32::from_le_bytes(word);
          (addr, decode(word, addr))
       })
-}
-
-/// The instruction at `addr`.
-#[must_use]
-pub fn decode_at(image: &Image<'_>, addr: usize) -> Option<Insn> {
-   image.read_u32(addr).map(|word| decode(word, addr))
 }
 
 /// Decodes up to `count` arm64 instructions starting at `pc` into `(addr, text)`.

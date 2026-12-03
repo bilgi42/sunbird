@@ -1098,7 +1098,6 @@ dependencies = [
  "futures",
  "libc",
  "log",
- "memchr",
  "phoenix-hook",
  "phoenix-sigs",
  "regress",
@@ -1116,7 +1115,6 @@ name = "phoenix-runtime-desktop"
 version = "0.6.7"
 dependencies = [
  "crc32fast",
- "flub",
  "libc",
  "log",
  "phoenix-hook",

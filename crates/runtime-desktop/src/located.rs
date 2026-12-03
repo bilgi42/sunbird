@@ -159,11 +159,6 @@ impl<'img> LazyIndex<'img> {
       }
    }
 
-   /// The image, without building the index.
-   pub const fn image(&self) -> &'img Image<'img> {
-      self.image
-   }
-
    /// [`phoenix_sigs::locate::hookable`] read from the image, so a warm start
    /// never builds the index for it.
    pub fn hookable(&self, func: usize) -> Found<String> {
