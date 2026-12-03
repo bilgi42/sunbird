@@ -16,10 +16,10 @@ misstep      = { workspace = true }
 object       = { workspace = true }
 phoenix-sigs = { features = [ "file" ], workspace = true }
 phoenix-wire = { workspace = true }
-rsa          = { default-features = false, features = [ "sha2", "std" ], version = "0.9" }
+rsa          = { default-features = false, features = [ "encoding", "pkcs1v15", "std" ], version = "0.10" }
 serde        = { workspace = true }
 serde_json   = { workspace = true }
-sha2         = { default-features = false, version = "0.10" }
+sha2         = { default-features = false, version = "0.11" }
 
 [lints]
 workspace = true

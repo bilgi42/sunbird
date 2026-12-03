@@ -17,7 +17,7 @@ use std::{
 
 use rsa::{
    Pkcs1v15Sign,
-   RsaPrivateKey,
+   PrivateKey,
    pkcs8::{
       DecodePrivateKey,
       EncodePublicKey,
@@ -96,7 +96,7 @@ impl Hash {
 /// Signs `archive`: the signing block goes in front of the central directory
 /// and the end record points past it.
 pub fn sign(archive: &mut Archive<'_>) -> Result<(), Error> {
-   let key = RsaPrivateKey::from_pkcs8_der(KEY).map_err(|source| Error::Key(source.to_string()))?;
+   let key = PrivateKey::from_pkcs8_der(KEY).map_err(|source| Error::Key(source.to_string()))?;
    let public = key
       .to_public_key()
       .to_public_key_der()
