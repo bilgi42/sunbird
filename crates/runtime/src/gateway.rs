@@ -42,6 +42,10 @@ use crate::{
    STATE,
    State,
    js::Before,
+   wasm::imports::{
+      Parsed,
+      Rewritten,
+   },
 };
 
 /// The registry's original handlers, in [`GatewayRegistry::iter`] order, and
@@ -349,7 +353,8 @@ pub fn intercept(event: EventId, data: &str) -> Option<String> {
    }
    let state = STATE.get()?;
    let name = &gateway.registry.entry(event).name;
-   let replaced = match before_all(state, event, name, data) {
+   let (before, parsed) = before_all(state, event, name, data);
+   let replaced = match before {
       Before::Keep => None,
       Before::Drop => {
          log::warn!("gateway: {name} cannot be dropped, it went through");
@@ -358,7 +363,7 @@ pub fn intercept(event: EventId, data: &str) -> Option<String> {
       Before::Replace(json) => Some(json),
    };
    let applied = replaced.as_deref().unwrap_or(data);
-   after_all(state, event, name, applied, true);
+   after_all(state, event, name, applied, true, parsed);
    replaced
 }
 
@@ -433,36 +438,39 @@ pub fn uninstall(event: EventId, owner: Owner) {
 }
 
 /// Runs both engines' before-hooks on `data`: the JS plugins first, then the
-/// wasm ones on what the JS plugins left.
-fn before_all(state: &State, id: EventId, name: &str, data: &str) -> Before {
+/// wasm ones on what the JS plugins left. Returns the wasm hooks' tree of the
+/// text the event goes on with, when they parsed it.
+fn before_all(state: &State, id: EventId, name: &str, data: &str) -> (Before, Option<Parsed>) {
    let js = run_js(state, |engine| engine.before(id, name, data)).unwrap_or(Before::Keep);
    wasm_before(id, name, data, js)
 }
 
-fn wasm_before(id: EventId, name: &str, data: &str, js: Before) -> Before {
-   let mut json = match js {
-      Before::Drop => return Before::Drop,
-      Before::Keep => data.to_owned(),
-      Before::Replace(json) => json,
+fn wasm_before(id: EventId, name: &str, data: &str, js: Before) -> (Before, Option<Parsed>) {
+   let js = match js {
+      Before::Drop => return (Before::Drop, None),
+      Before::Keep => None,
+      Before::Replace(json) => Some(json),
    };
    IN_JS.set(true);
-   let dropped = crate::wasm::imports::before(id, name, &mut json);
+   let rewritten = crate::wasm::imports::before(id, name, js.as_deref().unwrap_or(data));
    IN_JS.set(false);
-   if dropped {
-      Before::Drop
-   } else if json == data {
-      Before::Keep
-   } else {
-      Before::Replace(json)
+   let (json, parsed) = match rewritten {
+      Rewritten::Dropped => return (Before::Drop, None),
+      Rewritten::Kept(parsed) => (js, parsed),
+      Rewritten::Replaced(json, parsed) => (Some(json), parsed),
+   };
+   match json {
+      Some(json) if json != data => (Before::Replace(json), parsed),
+      _ => (Before::Keep, parsed),
    }
 }
 
 
-fn after_all(state: &State, id: EventId, name: &str, data: &str, ok: bool) {
+fn after_all(state: &State, id: EventId, name: &str, data: &str, ok: bool, parsed: Option<Parsed>) {
    run_js(state, |engine| engine.after(id, name, data, ok));
    {
       IN_JS.set(true);
-      crate::wasm::imports::after(id, name, data);
+      crate::wasm::imports::after(id, name, data, parsed);
       IN_JS.set(false);
    }
 }
@@ -507,8 +515,10 @@ unsafe fn run_detour(
    if QUEUED.swap(false, Ordering::AcqRel) {
       flush(gateway, store, ctx, event.rest);
    }
-   // SAFETY: name and data are borrowed strings that outlive the call.
-   let (name, data) = unsafe { (text(event.name), text(event.data)) };
+   // SAFETY: name is a borrowed string that outlives the call.
+   let name = unsafe { text(event.name) };
+   // SAFETY: data is a borrowed string that outlives the call.
+   let data = || unsafe { text(event.data) };
    let Some((id, name)) = name.and_then(|name| Some((gateway.registry.id(name)?, name))) else {
       if let Some(fallback) = fallback {
          log::warn!("gateway event without a registry entry, forwarding to original handler");
@@ -518,16 +528,21 @@ unsafe fn run_detour(
       log::error!("gateway event without a registry entry, dropped");
       return HandlerResult::ok(gateway.ok);
    };
-   crate::remote::record(&crate::remote::Trace::Gateway {
-      event: name,
-      bytes: data.map_or(0, str::len),
-   });
+   if crate::remote::enabled() {
+      crate::remote::record(&crate::remote::Trace::Gateway {
+         event: name,
+         bytes: data().map_or(0, str::len),
+      });
+   }
    let original = fallback.unwrap_or_else(|| gateway.original(id));
    // SAFETY: forwarded to the hooked handler unchanged or with replaced data.
    let call = |event: &GatewayEvent| unsafe { original(store, event, ctx) };
 
    let listened = gateway.hooked[id.index()].load(Ordering::Acquire) != 0;
-   let (true, Some(state), Some(data), false) = (listened, STATE.get(), data, IN_JS.get()) else {
+   let (true, Some(state), false) = (listened, STATE.get(), IN_JS.get()) else {
+      return call(event);
+   };
+   let Some(data) = data() else {
       return call(event);
    };
    HANDLING.set(Some(Handling {
@@ -536,7 +551,7 @@ unsafe fn run_detour(
       rest: event.rest,
    }));
    let original_data = data;
-   let before = before_all(state, id, name, data);
+   let (before, parsed) = before_all(state, id, name, data);
    let (result, data) = match &before {
       Before::Drop => {
          HANDLING.set(None);
@@ -557,7 +572,7 @@ unsafe fn run_detour(
    if let (Before::Replace(json), "MESSAGE_CREATE" | "MESSAGE_UPDATE") = (&before, name) {
       remember_original(original_data, json);
    }
-   after_all(state, id, name, data, result.is(gateway.ok));
+   after_all(state, id, name, data, result.is(gateway.ok), parsed);
    HANDLING.set(None);
    result
 }

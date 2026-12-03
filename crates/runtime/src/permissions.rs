@@ -302,6 +302,17 @@ fn trimmed(original: &str, url: &str) -> bool {
 pub struct Links(BTreeMap<String, BTreeSet<UrlHost>>);
 
 impl Links {
+   /// Links in the effective JSON value, excluding overwritten object members.
+   pub(crate) fn in_payload(text: &str) -> Self {
+      let mut links = Self::default();
+      if let Ok(value) = serde_json::from_str::<serde_json::Value>(text)
+         && Strings(&mut links).deserialize(value).is_ok()
+      {
+         return links;
+      }
+      Self::default()
+   }
+
    #[must_use]
    pub fn scan(text: &str) -> Self {
       let mut links = Self::default();
@@ -497,6 +508,13 @@ impl Permissions {
       })
    }
 
+   /// Whether the plugin may point Discord at any host, so [`Self::added`]
+   /// never refuses it and its rewrites need no scan.
+   #[must_use]
+   pub fn points_anywhere(&self) -> bool {
+      self.allows(Permission::Http)
+   }
+
    /// The first host a URL in `links` reaches that the plugin may not point
    /// Discord at, among the URLs `known` does not vouch for.
    #[must_use]
@@ -552,6 +570,24 @@ mod tests {
       let http = Permissions::Declared(BTreeSet::from([Permission::Http]));
       assert!(http.image("https://example.org/cover.png"));
       assert!(http.image("h\nttps://example.org/cover.png"));
+   }
+
+   #[test]
+   fn a_plugin_that_points_anywhere_is_never_refused_a_link() {
+      let before = Links::scan(r#"{"content":"hi"}"#);
+      let after = Links::scan(
+         r#"{"content":"https://example.org/ https://exa%6dple.org/ https://[::1]/ http://x.y"}"#,
+      );
+      for declared in [vec![], vec![Permission::Http], vec![Permission::Hooks]] {
+         let permissions = Permissions::Declared(declared.into_iter().collect());
+         assert_eq!(
+            permissions.points_anywhere(),
+            permissions.added(&before, &after, |_| false).is_none(),
+            "{:?}",
+            permissions.declared()
+         );
+      }
+      assert!(Permissions::Console.points_anywhere());
    }
 
    #[test]

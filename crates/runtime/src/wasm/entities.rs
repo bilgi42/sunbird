@@ -214,14 +214,16 @@ impl Entity {
       if !self.lease.writable {
          return Err(EditError::ReadOnly);
       }
-      if !self.lease.live.load(Ordering::Acquire) {
-         return Err(EditError::TooLate);
-      }
       let mut doc = self
          .lease
          .doc
          .lock()
          .unwrap_or_else(PoisonError::into_inner);
+      // Under the lock, so once a hook's lease ends and its caller holds the
+      // document, no late edit from that hook lands in it.
+      if !self.lease.live.load(Ordering::Acquire) {
+         return Err(EditError::TooLate);
+      }
       let edited = walk_mut(&mut doc.parsed, &self.path)
          .and_then(edit)
          .ok_or(EditError::TooLate)?;
@@ -893,12 +895,13 @@ impl entities::HostMessage for Guest {
    }
 }
 
-/// A request or response body, with its text for shapes the views miss.
+/// A request or response body, with its bytes for shapes the views miss.
 pub struct Body {
-   pub root: Entity,
-   pub text: Option<String>,
-   /// Whether `text` parsed as JSON.
-   pub json: bool,
+   pub root:  Entity,
+   /// Shared with the hooks before and after this one.
+   pub bytes: Arc<Vec<u8>>,
+   /// Whether `bytes` parsed as JSON.
+   pub json:  bool,
 }
 
 impl entities::HostBody for Guest {
@@ -919,7 +922,8 @@ impl entities::HostBody for Guest {
    }
 
    fn text(&mut self, body: Resource<Body>) -> Option<String> {
-      self.table.get(&body).ok()?.text.clone()
+      let body = self.table.get(&body).ok()?;
+      std::str::from_utf8(&body.bytes).ok().map(str::to_owned)
    }
 
    fn json(&mut self, body: Resource<Body>) -> Option<Resource<Entity>> {
