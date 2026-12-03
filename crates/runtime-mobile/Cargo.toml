@@ -23,7 +23,7 @@ libc              = { workspace = true }
 [target.'cfg(target_os = "android")'.dependencies]
 jni-sys = { workspace = true }
 patcher = { workspace = true }
-sha2    = { default-features = false, version = "0.10" }
+sha2    = { default-features = false, version = "0.11" }
 
 [target.'cfg(target_os = "ios")'.dependencies]
 phoenix-runtime = { features = [ "sqlite" ], workspace = true }

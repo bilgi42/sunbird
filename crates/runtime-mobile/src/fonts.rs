@@ -69,9 +69,8 @@ fn path(owner: &str) -> Result<PathBuf, String> {
    let home = &phoenix_runtime::state()
       .ok_or("Phoenix has not started")?
       .home;
-   Ok(home
-      .join("fonts")
-      .join(format!("{:x}.ttf", Sha256::digest(owner))))
+   let file = phoenix_runtime::hex(&Sha256::digest(owner));
+   Ok(home.join("fonts").join(format!("{file}.ttf")))
 }
 
 fn resolver() -> Result<&'static FontResolver, String> {

@@ -10,6 +10,7 @@ use std::{
       BTreeMap,
       BTreeSet,
    },
+   fmt::Write as _,
    path::{
       Path,
       PathBuf,
@@ -478,6 +479,17 @@ pub fn intercept_response(
 /// The wasm host when it runs plugin `name`.
 fn wasm_owner(name: &str) -> Option<&'static wasm::Host> {
    wasm::host().filter(|host| host.owns(name))
+}
+
+/// `bytes` as lowercase hex.
+#[must_use]
+pub fn hex(bytes: &[u8]) -> String {
+   bytes
+      .iter()
+      .fold(String::with_capacity(bytes.len() * 2), |mut hex, byte| {
+         let _ = write!(hex, "{byte:02x}");
+         hex
+      })
 }
 
 /// The CRC-32 of the code plugin `name` runs, its component or its JS source.

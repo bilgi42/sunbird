@@ -14,7 +14,6 @@ use std::{
       HashSet,
    },
    ffi::CStr,
-   fmt::Write as _,
    sync::{
       Mutex,
       MutexGuard,
@@ -640,13 +639,7 @@ fn download(build: &Build, name: &str, progress: &mut Progress) -> Result<Vec<u8
       progress.done += chunk.len();
       set(State::Running(build.clone(), progress.clone()));
    }
-   let found = hash
-      .finalize()
-      .iter()
-      .fold(String::with_capacity(64), |mut hex, byte| {
-         let _ = write!(hex, "{byte:02x}");
-         hex
-      });
+   let found = phoenix_runtime::hex(&hash.finalize());
    if found != split.sha256 {
       return Err(format!(
          "{} differs from the build Sunbird checked",

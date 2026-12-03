@@ -31,7 +31,6 @@ use std::{
       BTreeMap,
       BTreeSet,
    },
-   fmt::Write,
    panic::{
       self,
       AssertUnwindSafe,
@@ -450,14 +449,7 @@ impl Host {
 
    /// Where the code compiled from `bytes` is cached.
    fn cache_path(&self, bytes: &[u8]) -> PathBuf {
-      let mut file = sha2::Sha256::digest(bytes)
-         .iter()
-         .fold(String::new(), |mut file, byte| {
-            let _ = write!(file, "{byte:02x}");
-            file
-         });
-      file.push_str(".cwasm");
-      self.cache.join(file)
+      self.cache.join(format!("{}.cwasm", crate::hex(&sha2::Sha256::digest(bytes))))
    }
 
    /// The code cached at `cached`. One that exists and won't load is logged,
