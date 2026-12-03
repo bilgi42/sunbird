@@ -224,7 +224,7 @@ pub mod pane {
       let Some(commands) = COMMANDS.get() else {
          return;
       };
-      if message == 0 {
+      if message == 0 || !super::active() {
          return;
       }
       let mut panes = PANES.lock().unwrap_or_else(PoisonError::into_inner);
