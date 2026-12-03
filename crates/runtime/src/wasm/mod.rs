@@ -31,6 +31,7 @@ use std::{
       BTreeMap,
       BTreeSet,
    },
+   ffi::OsString,
    fmt::Write,
    panic::{
       self,
@@ -105,6 +106,11 @@ const INSTANTIATE_BUDGET: Duration = Duration::from_secs(5);
 /// Threads that compile plugins at once on a cold start, at most, which
 /// bounds its peak memory: the 39 bundled plugins peak at 87 MB on 8.
 const COMPILERS: usize = 8;
+
+/// How old a stale compiled file must be before a start deletes it, since
+/// another Sunbird on the same data may have just compiled an update this one
+/// hasn't read.
+const PRUNE_AFTER: Duration = Duration::from_mins(10);
 
 /// Restarts after a trap, in order. A plugin that traps once more stays off.
 const BACKOFF: [Duration; 3] = [
@@ -284,6 +290,8 @@ pub struct Host {
    clock:   Clock,
    home:    PathBuf,
    cache:   PathBuf,
+   /// The files in `cache` this run's plugins compiled to.
+   used:    Mutex<BTreeSet<OsString>>,
 }
 
 static HOST: OnceLock<Host> = OnceLock::new();
@@ -365,6 +373,7 @@ fn open(home: &Path) -> Result<Host, WasmError> {
       clock,
       home: home.to_owned(),
       cache,
+      used: Mutex::new(BTreeSet::new()),
    })
 }
 
@@ -467,13 +476,8 @@ impl Host {
 
    /// Where the code compiled from `bytes` is cached.
    fn cache_path(&self, bytes: &[u8]) -> PathBuf {
-      let mut file = sha2::Sha256::digest(bytes)
-         .iter()
-         .fold(String::new(), |mut file, byte| {
-            let _ = write!(file, "{byte:02x}");
-            file
-         });
-      file.push_str(".cwasm");
+      let file = cache_file(bytes);
+      lock(&self.used).insert(file.clone().into());
       self.cache.join(file)
    }
 
@@ -589,6 +593,8 @@ impl Host {
          let (pre, grants) = self.prepare(name, &bytes)?;
          (Some(pre), grants)
       } else {
+         // So the prune keeps the code it compiled to when last on.
+         lock(&self.used).insert(cache_file(&bytes).into());
          (None, declared(name, &bytes)?)
       };
       let old = lock(&self.plugins).remove(name);
@@ -773,12 +779,21 @@ impl Host {
          .into_iter()
          .map(|(name, bytes)| (name, Ok(bytes)))
          .collect::<BTreeMap<_, _>>();
-      for path in std::fs::read_dir(dir)
+      let listed = std::fs::read_dir(dir);
+      // Without every plugin's code read, pruning could delete code in use.
+      let mut whole = listed
+         .as_ref()
+         .err()
+         .is_none_or(|err| err.kind() == std::io::ErrorKind::NotFound);
+      for path in listed
          .into_iter()
          .flatten()
-         .filter_map(Result::ok)
-         .map(|entry| entry.path())
+         .map(|entry| entry.map(|entry| entry.path()))
       {
+         let Ok(path) = path else {
+            whole = false;
+            continue;
+         };
          let Some(name) = path
             .file_stem()
             .and_then(|stem| stem.to_str())
@@ -788,7 +803,9 @@ impl Host {
          };
          found.insert(name.to_owned(), std::fs::read(&path));
       }
+      whole &= found.values().all(Result::is_ok);
       let mut saved = SavedChoices::read(choices_path);
+      whole &= saved.is_ok();
       // No plugin starts without its choices, so none is compiled for nothing.
       if let Ok(saved) = &saved {
          self.compile_missing(&found, saved);
@@ -818,6 +835,10 @@ impl Host {
             Ok(()) => names.push(name),
             Err(err) => log::error!("{err}, loading the other plugins"),
          }
+      }
+      if whole {
+         let used = lock(&self.used).clone();
+         prune(&self.cache, &used);
       }
       names
    }
@@ -1176,6 +1197,84 @@ fn declared(name: &str, bytes: &[u8]) -> Result<BTreeSet<Permission>, WasmError>
    Ok(grants)
 }
 
+/// The name of the file the code compiled from `bytes` is cached in.
+fn cache_file(bytes: &[u8]) -> String {
+   let mut file = sha2::Sha256::digest(bytes)
+      .iter()
+      .fold(String::new(), |mut file, byte| {
+         let _ = write!(file, "{byte:02x}");
+         file
+      });
+   file.push_str(".cwasm");
+   file
+}
+
+/// Deletes the compiled code beside and in `cache` that isn't in `keep`: the
+/// files older copies of plugins compiled to, and the directories of older
+/// engines. Anything else, or anything compiled within [`PRUNE_AFTER`],
+/// stays, and errors (a file another process maps on Windows) are skipped.
+fn prune(cache: &Path, keep: &BTreeSet<OsString>) {
+   let (Some(root), Some(current)) = (cache.parent(), cache.file_name()) else {
+      return;
+   };
+   let none = BTreeSet::new();
+   for entry in std::fs::read_dir(root)
+      .into_iter()
+      .flatten()
+      .filter_map(Result::ok)
+   {
+      let name = entry.file_name();
+      // `file_type` doesn't follow links, so a link out of the cache stays.
+      if !entry.file_type().is_ok_and(|kind| kind.is_dir()) || !is_hex(&name, 16, "") {
+         continue;
+      }
+      let dir = entry.path();
+      if name == current {
+         prune_files(&dir, keep);
+      } else {
+         prune_files(&dir, &none);
+         // Fails while the directory holds anything else.
+         let _ = std::fs::remove_dir(&dir);
+      }
+   }
+}
+
+fn prune_files(dir: &Path, keep: &BTreeSet<OsString>) {
+   for entry in std::fs::read_dir(dir)
+      .into_iter()
+      .flatten()
+      .filter_map(Result::ok)
+   {
+      let name = entry.file_name();
+      if keep.contains(&name) || !is_hex(&name, 64, ".cwasm") {
+         continue;
+      }
+      let stale = entry.metadata().is_ok_and(|meta| {
+         meta.is_file()
+            && meta
+               .modified()
+               .ok()
+               .and_then(|modified| modified.elapsed().ok())
+               .is_some_and(|age| age >= PRUNE_AFTER)
+      });
+      if stale {
+         let _ = std::fs::remove_file(entry.path());
+      }
+   }
+}
+
+/// Whether `name` is `digits` lowercase hex digits followed by `suffix`.
+fn is_hex(name: &std::ffi::OsStr, digits: usize, suffix: &str) -> bool {
+   name.to_str().is_some_and(|name| {
+      name.strip_suffix(suffix).is_some_and(|hex| {
+         hex.len() == digits
+            && hex
+               .bytes()
+               .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+      })
+   })
+}
+
 /// The version a component's manifest names.
 #[must_use]
 pub fn version_of(bytes: &[u8]) -> Option<String> {
@@ -1219,9 +1318,20 @@ fn manifest(bytes: &[u8]) -> Option<Manifest> {
 
 #[cfg(test)]
 mod tests {
+   use std::{
+      collections::BTreeMap,
+      fs,
+      path::Path,
+      time::{
+         Duration,
+         SystemTime,
+      },
+   };
+
    use super::{
       Choices,
       Host,
+      cache_file,
       open,
    };
    use crate::PluginState;
@@ -1264,5 +1374,68 @@ mod tests {
          ..Choices::default()
       };
       assert!(host.load("on", bytes, on).is_err());
+   }
+
+   fn write(path: &Path, age: Duration) {
+      fs::create_dir_all(path.parent().unwrap()).unwrap();
+      fs::write(path, b"code").unwrap();
+      let file = fs::File::options().write(true).open(path).unwrap();
+      file.set_modified(SystemTime::now() - age).unwrap();
+   }
+
+   #[test]
+   fn a_start_prunes_code_no_installed_plugin_compiles_to() {
+      let home = std::env::temp_dir().join(format!("sunbird-prune-{}", std::process::id()));
+      let _ = fs::remove_dir_all(&home);
+      let host: &'static Host = Box::leak(Box::new(open(&home).unwrap()));
+      let plugins = home.join("plugins");
+      let choices = home.join("plugins.json");
+      let off = uncompilable(r#"{"enabled":false}"#);
+      fs::create_dir_all(&plugins).unwrap();
+      fs::write(plugins.join("off.wasm"), &off).unwrap();
+      let cache = &host.cache;
+      let root = cache.parent().unwrap();
+      let outside = home.join("outside");
+      let old = Duration::from_hours(24);
+      let code =
+         |dir: &Path, digit: char| dir.join(format!("{}.cwasm", digit.to_string().repeat(64)));
+      let kept = cache.join(cache_file(&off));
+      let removed = code(cache, 'b');
+      let fresh = code(cache, 'c');
+      let foreign = cache.join("notes.cwasm");
+      let older = root.join("fedcba9876543210");
+      let held = root.join("1111111111111111");
+      let linked = code(&outside, 'd');
+      for (path, age) in [
+         (&kept, old),
+         (&removed, old),
+         (&fresh, Duration::from_mins(1)),
+         (&foreign, old),
+         (&code(&older, 'a'), old),
+         (&code(&held, 'a'), old),
+         (&held.join("notes"), old),
+         (&linked, old),
+      ] {
+         write(path, age);
+      }
+      #[cfg(unix)]
+      {
+         std::os::unix::fs::symlink(&outside, root.join("2222222222222222")).unwrap();
+         std::os::unix::fs::symlink(&linked, code(cache, 'e')).unwrap();
+      }
+      // A plugin that didn't read may have compiled to any of them.
+      fs::create_dir(plugins.join("unread.wasm")).unwrap();
+      host.load_installed(&plugins, &choices, BTreeMap::new());
+      assert!(removed.exists());
+      fs::remove_dir(plugins.join("unread.wasm")).unwrap();
+      host.load_installed(&plugins, &choices, BTreeMap::new());
+      assert!(matches!(state(host, "off"), PluginState::Off));
+      assert!(kept.exists() && fresh.exists() && foreign.exists());
+      assert!(!removed.exists() && !older.exists());
+      assert!(!code(&held, 'a').exists() && held.join("notes").exists());
+      assert!(linked.exists());
+      #[cfg(unix)]
+      assert!(code(cache, 'e').symlink_metadata().is_ok());
+      let _ = fs::remove_dir_all(&home);
    }
 }
