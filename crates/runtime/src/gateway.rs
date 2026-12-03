@@ -44,6 +44,8 @@ use crate::{
    js::Before,
 };
 
+#[cfg(test)] mod tests;
+
 /// The registry's original handlers, in [`GatewayRegistry::iter`] order, and
 /// which events a plugin listens to.
 struct Gateway {
