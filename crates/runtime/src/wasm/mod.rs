@@ -76,6 +76,7 @@ use wasmtime::{
    component::{
       Component,
       HasSelf,
+      InstancePre,
       Linker,
       ResourceTable,
       types::ComponentItem,
@@ -281,6 +282,7 @@ pub struct Host {
    /// The components the patcher bundled, which a Discord update carries over.
    bundled: Mutex<BTreeMap<String, Arc<[u8]>>>,
    clock:   Clock,
+   home:    PathBuf,
    cache:   PathBuf,
 }
 
@@ -300,6 +302,12 @@ pub fn start(home: &Path) -> Result<&'static Host, WasmError> {
    if let Some(host) = HOST.get() {
       return Ok(host);
    }
+   let host = open(home)?;
+   Ok(HOST.get_or_init(|| host))
+}
+
+/// A host with no plugins, keeping its files under `home`.
+fn open(home: &Path) -> Result<Host, WasmError> {
    let failed = |name: &str| {
       let name = name.to_owned();
       move |err: wasmtime::Error| {
@@ -349,16 +357,15 @@ pub fn start(home: &Path) -> Result<&'static Host, WasmError> {
    };
    let clock = Clock::start(engine.clone()).map_err(threads)?;
    session::start_exec().map_err(threads)?;
-   Ok(HOST.get_or_init(|| {
-      Host {
-         engine,
-         linker,
-         plugins: Mutex::new(BTreeMap::new()),
-         bundled: Mutex::new(BTreeMap::new()),
-         clock,
-         cache,
-      }
-   }))
+   Ok(Host {
+      engine,
+      linker,
+      plugins: Mutex::new(BTreeMap::new()),
+      bundled: Mutex::new(BTreeMap::new()),
+      clock,
+      home: home.to_owned(),
+      cache,
+   })
 }
 
 fn hash(value: &impl std::hash::Hash) -> u64 {
@@ -371,10 +378,15 @@ fn hash(value: &impl std::hash::Hash) -> u64 {
 }
 
 impl Host {
-   /// Compiles the plugins in `found` whose code isn't cached yet, several at
-   /// once, so [`Self::load_installed`] finds each one cached and starts them
-   /// in order, as closely spaced as on a warm start.
-   fn compile_missing(&self, found: &BTreeMap<String, std::io::Result<Vec<u8>>>) {
+   /// Compiles the plugins in `found` that start as `saved` has them and whose
+   /// code isn't cached yet, several at once, so [`Self::load_installed`] finds
+   /// each one cached and starts them in order, as closely spaced as on a warm
+   /// start.
+   fn compile_missing(
+      &self,
+      found: &BTreeMap<String, std::io::Result<Vec<u8>>>,
+      saved: &SavedChoices,
+   ) {
       // Android loads plugins in the library's constructor, under the linker's
       // lock, which a compiler panic unwinding on another thread would wait on
       // forever while the constructor waits for that thread.
@@ -382,9 +394,15 @@ impl Host {
          return;
       }
       // Largest first, so the slowest compile never starts last.
+      // The load loop turns away the ones `vet` refuses before compiling them.
       let mut plugins = found
          .iter()
-         .filter_map(|(name, bytes)| Some((name, bytes.as_ref().ok()?)))
+         .filter_map(|(name, bytes)| {
+            let bytes = bytes.as_ref().ok()?;
+            saved
+               .on(name, &vet(name, bytes).ok()?)
+               .then_some((name, bytes))
+         })
          .collect::<Vec<_>>();
       plugins.sort_by_key(|(_, bytes)| std::cmp::Reverse(bytes.len()));
       let threads = thread::available_parallelism()
@@ -407,8 +425,7 @@ impl Host {
       // The threads hash the plugins too, which is all a warm start does here.
       let work = || {
          while let Some((name, bytes)) = plugins.get(next.fetch_add(1, Ordering::Relaxed)) {
-            // The load loop turns these away before compiling them.
-            if unwritable.load(Ordering::Relaxed) || vet(name, bytes).is_err() {
+            if unwritable.load(Ordering::Relaxed) {
                continue;
             }
             let cached = self.cache_path(bytes);
@@ -518,14 +535,19 @@ impl Host {
       Ok(grants)
    }
 
-   /// What `bytes` would load as plugin `name`: its manifest, code and grants,
-   /// or why this host can't run it.
-   pub fn check(
+   /// Why this host can't run `bytes` as plugin `name`, if it can't.
+   pub fn check(&self, name: &str, bytes: &[u8]) -> Result<(), WasmError> {
+      vet(name, bytes)?;
+      self.prepare(name, bytes).map(drop)
+   }
+
+   /// The code of plugin `name` linked against this host, and the grants its
+   /// imports ask for.
+   fn prepare(
       &self,
       name: &str,
       bytes: &[u8],
-   ) -> Result<(Manifest, Component, BTreeSet<Permission>), WasmError> {
-      let manifest = vet(name, bytes)?;
+   ) -> Result<(InstancePre<Guest>, BTreeSet<Permission>), WasmError> {
       let component = self.compile(name, bytes)?;
       let grants = self.grants(name, &component)?;
       let pre = self.linker.instantiate_pre(&component).map_err(|err| {
@@ -540,7 +562,7 @@ impl Host {
             message: format!("{err:#}"),
          });
       }
-      Ok((manifest, component, grants))
+      Ok((pre, grants))
    }
 
    /// Loads or replaces the plugin `name` from `bytes`, starting it when the
@@ -551,7 +573,7 @@ impl Host {
       bytes: Vec<u8>,
       choices: Choices,
    ) -> Result<(), WasmError> {
-      let (manifest, component, grants) = self.check(name, &bytes)?;
+      let manifest = vet(name, &bytes)?;
       let header = Header {
          description: manifest.description,
          version:     manifest.version,
@@ -559,15 +581,22 @@ impl Host {
          default_off: manifest.enabled == Some(false),
          min_sunbird: manifest.min_sunbird,
       };
+      let Choices { enabled, chosen } = choices;
+      let on = enabled.unwrap_or(!header.default_off);
+      // A plugin left off compiles once it is turned on, so a cold start
+      // doesn't compile it for nothing.
+      let (pre, grants) = if on {
+         let (pre, grants) = self.prepare(name, &bytes)?;
+         (Some(pre), grants)
+      } else {
+         (None, declared(name, &bytes)?)
+      };
       let old = lock(&self.plugins).remove(name);
       if let Some(old) = old {
          old.stop(Lifecycle::Off);
       }
-      let Choices { enabled, chosen } = choices;
-      let on = enabled.unwrap_or(!header.default_off);
-      let state = crate::state().ok_or(WasmError::NotStarted)?;
       let token = token();
-      let storage = state.storage_path(name);
+      let storage = crate::storage_path(&self.home, name);
       let plugin = Arc::new(Plugin {
          shared: Arc::new(Shared {
             name:        name.to_owned(),
@@ -587,14 +616,14 @@ impl Host {
          }),
       });
       lock(&self.plugins).insert(name.to_owned(), Arc::clone(&plugin));
-      if on {
-         self.boot(&plugin, &component, token);
+      if let Some(pre) = pre {
+         self.boot(&plugin, &pre, token);
       }
       Ok(())
    }
 
    /// Starts a session for `plugin` if it is still starting under `token`.
-   fn boot(&'static self, plugin: &Arc<Plugin>, component: &Component, token: u64) {
+   fn boot(&'static self, plugin: &Arc<Plugin>, pre: &InstancePre<Guest>, token: u64) {
       let session = Arc::new(Session::new(
          Arc::clone(&plugin.shared),
          Arc::downgrade(plugin),
@@ -613,10 +642,8 @@ impl Host {
       let mut store = session::store(&self.engine, guest);
       session::arm(&mut store, INSTANTIATE_BUDGET);
       self.clock.enter();
-      let instance = self.linker.instantiate_pre(component).and_then(|pre| {
-         let instance = futures::executor::block_on(pre.instantiate_async(&mut store))?;
-         Exports::load(&mut store, &pre, &instance)
-      });
+      let instance = futures::executor::block_on(pre.instantiate_async(&mut store))
+         .and_then(|instance| Exports::load(&mut store, pre, &instance));
       self.clock.leave();
       let instance = match instance {
          Ok(instance) => Arc::new(instance),
@@ -652,8 +679,22 @@ impl Host {
 
    /// Compiles plugin `plugin` and boots it under `token`.
    fn restart(&'static self, plugin: &Arc<Plugin>, token: u64) {
-      match self.compile(&plugin.shared.name, &plugin.bytes) {
-         Ok(component) => self.boot(plugin, &component, token),
+      let name = &plugin.shared.name;
+      let prepared = self.prepare(name, &plugin.bytes).and_then(|(pre, grants)| {
+         // A plugin loaded while off got the grants its import names read as,
+         // which must be what the code links against.
+         match &*plugin.shared.permissions {
+            Permissions::Declared(declared) if *declared == grants => Ok(pre),
+            _ => {
+               Err(WasmError::Start {
+                  name:    name.clone(),
+                  message: "its imports ask for other grants than it loaded with".to_owned(),
+               })
+            },
+         }
+      });
+      match prepared {
+         Ok(pre) => self.boot(plugin, &pre, token),
          Err(err) => plugin.fail_start(token, err.to_string()),
       }
    }
@@ -749,8 +790,8 @@ impl Host {
       }
       let mut saved = SavedChoices::read(choices_path);
       // No plugin starts without its choices, so none is compiled for nothing.
-      if saved.is_ok() {
-         self.compile_missing(&found);
+      if let Ok(saved) = &saved {
+         self.compile_missing(&found, saved);
       }
       let mut names = Vec::new();
       for (name, bytes) in found {
@@ -1040,18 +1081,29 @@ impl SavedChoices {
       }
    }
 
-   /// Takes plugin `name`'s entry.
-   fn take(&mut self, name: &str) -> Choices {
-      let enabled = if self.disabled.contains(name) {
+   /// Whether the user turned plugin `name` on or off.
+   fn toggled(&self, name: &str) -> Option<bool> {
+      if self.disabled.contains(name) {
          Some(false)
       } else if self.enabled.contains(name) {
          Some(true)
       } else {
          None
-      };
+      }
+   }
+
+   /// Whether plugin `name` starts, by the user's choice or else its default.
+   fn on(&self, name: &str, manifest: &Manifest) -> bool {
+      self
+         .toggled(name)
+         .unwrap_or_else(|| manifest.enabled != Some(false))
+   }
+
+   /// Takes plugin `name`'s entry.
+   fn take(&mut self, name: &str) -> Choices {
       Choices {
-         enabled,
-         chosen: self.settings.remove(name).unwrap_or_default(),
+         enabled: self.toggled(name),
+         chosen:  self.settings.remove(name).unwrap_or_default(),
       }
    }
 }
@@ -1074,6 +1126,14 @@ pub fn choices(path: &Path, name: &str) -> Result<Choices, WasmError> {
 /// loader may import interfaces this one lacks, which only that loader can
 /// judge.
 pub fn grants_of(name: &str, bytes: &[u8]) -> Result<Permissions, WasmError> {
+   declared(name, bytes).map(Permissions::Declared)
+}
+
+/// The grants a component's import names ask for, skipping names this host
+/// doesn't know. Only the outer component's instance imports count, the same
+/// ones the host links, since a nested component's imports may be satisfied
+/// inside the plugin.
+fn declared(name: &str, bytes: &[u8]) -> Result<BTreeSet<Permission>, WasmError> {
    let broken = |err: wasmparser::BinaryReaderError| {
       WasmError::Compile {
          name:    name.to_owned(),
@@ -1081,13 +1141,26 @@ pub fn grants_of(name: &str, bytes: &[u8]) -> Result<Permissions, WasmError> {
       }
    };
    let mut grants = BTreeSet::new();
+   let mut depth = 0_usize;
    for payload in wasmparser::Parser::new(0).parse_all(bytes) {
-      let payload = payload.map_err(broken)?;
-      let wasmparser::Payload::ComponentImportSection(imports) = payload else {
-         continue;
+      let imports = match payload.map_err(broken)? {
+         wasmparser::Payload::ModuleSection { .. }
+         | wasmparser::Payload::ComponentSection { .. } => {
+            depth += 1;
+            continue;
+         },
+         wasmparser::Payload::End(_) => {
+            depth = depth.saturating_sub(1);
+            continue;
+         },
+         wasmparser::Payload::ComponentImportSection(imports) if depth == 0 => imports,
+         _ => continue,
       };
       for import in imports {
          let import = import.map_err(broken)?;
+         if !matches!(import.ty, wasmparser::ComponentTypeRef::Instance(_)) {
+            continue;
+         }
          let interface = import
             .name
             .name
@@ -1100,7 +1173,7 @@ pub fn grants_of(name: &str, bytes: &[u8]) -> Result<Permissions, WasmError> {
          }
       }
    }
-   Ok(Permissions::Declared(grants))
+   Ok(grants)
 }
 
 /// The version a component's manifest names.
@@ -1142,4 +1215,54 @@ fn manifest(bytes: &[u8]) -> Option<Manifest> {
          }
       })
       .and_then(|data| serde_json::from_slice(data).ok())
+}
+
+#[cfg(test)]
+mod tests {
+   use super::{
+      Choices,
+      Host,
+      open,
+   };
+   use crate::PluginState;
+
+   /// A core module holding only a manifest, which reads as a plugin but
+   /// doesn't compile as a component.
+   fn uncompilable(manifest: &str) -> Vec<u8> {
+      let name = b"sunbird:manifest";
+      let mut section = vec![u8::try_from(name.len()).unwrap()];
+      section.extend_from_slice(name);
+      section.extend_from_slice(manifest.as_bytes());
+      let mut bytes = b"\0asm\x01\0\0\0\0".to_vec();
+      bytes.push(u8::try_from(section.len()).unwrap());
+      bytes.extend(section);
+      bytes
+   }
+
+   fn state(host: &Host, name: &str) -> PluginState {
+      host
+         .plugins()
+         .into_iter()
+         .find(|plugin| plugin.name == name)
+         .unwrap()
+         .state
+   }
+
+   #[test]
+   fn a_plugin_left_off_compiles_once_turned_on() {
+      let home = std::env::temp_dir().join(format!("sunbird-wasm-{}", std::process::id()));
+      let host: &'static Host = Box::leak(Box::new(open(&home).unwrap()));
+      let bytes = uncompilable(r#"{"enabled":false}"#);
+      host.load("off", bytes.clone(), Choices::default()).unwrap();
+      assert!(matches!(state(host, "off"), PluginState::Off));
+      host.set_enabled("off", true);
+      assert!(
+         matches!(state(host, "off"), PluginState::Failed(error) if error.contains("not a component"))
+      );
+      let on = Choices {
+         enabled: Some(true),
+         ..Choices::default()
+      };
+      assert!(host.load("on", bytes, on).is_err());
+   }
 }

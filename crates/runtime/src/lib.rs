@@ -1010,9 +1010,14 @@ pub fn start_hooked(
    })
 }
 
+/// Where plugin `plugin` keeps its storage under `home`.
+pub(crate) fn storage_path(home: &Path, plugin: &str) -> PathBuf {
+   home.join("storage").join(format!("{plugin}.json"))
+}
+
 impl State {
    pub fn storage_path(&self, plugin: &str) -> PathBuf {
-      self.home.join("storage").join(format!("{plugin}.json"))
+      storage_path(&self.home, plugin)
    }
 
    pub fn choices_path(&self) -> PathBuf {
