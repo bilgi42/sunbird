@@ -873,6 +873,11 @@ pub fn adopt_staged(home: &Path, plugins: &Path) {
 
 #[cfg(test)]
 mod tests {
+   use std::sync::atomic::{
+      AtomicUsize,
+      Ordering,
+   };
+
    use super::*;
 
    fn update(loader_crcs: &[(&str, u32)]) -> Update {
@@ -889,11 +894,16 @@ mod tests {
    }
 
    fn stage_dir() -> std::path::PathBuf {
+      // macOS clocks tick in microseconds, so tests starting together can
+      // read the same stamp.
+      static NEXT: AtomicUsize = AtomicUsize::new(0);
+      let n = NEXT.fetch_add(1, Ordering::Relaxed);
       let stamp = std::time::SystemTime::now()
          .duration_since(std::time::UNIX_EPOCH)
          .unwrap()
          .as_nanos();
-      let home = std::env::temp_dir().join(format!("sunbird-stage-{}-{stamp}", std::process::id()));
+      let home = std::env::temp_dir()
+         .join(format!("sunbird-stage-{}-{stamp}-{n}", std::process::id()));
       fs::create_dir_all(home.join(STAGED)).unwrap();
       home
    }
