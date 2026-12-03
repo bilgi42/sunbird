@@ -66,6 +66,7 @@ use crate::{
    permissions::{
       Links,
       Permission,
+      UrlHost,
       url_host,
       web_url,
    },
@@ -715,23 +716,63 @@ fn hooks_for(event: EventId, rewrite: bool, json: &Json) -> Vec<(Weak<Session>, 
       .collect()
 }
 
-pub fn before(event: EventId, name: &str, json: &mut String) -> bool {
+/// The links in the text the hooks so far accepted, once a check needed
+/// them, so each check scans only the text a hook proposes.
+#[derive(Default)]
+struct Vouched(Option<Links>);
+
+impl Vouched {
+   /// The host `after` points Discord at that `plugin` has no grant for and
+   /// the accepted text `before` did not hold. Keeps `after`'s links when it
+   /// passes.
+   fn added(&mut self, plugin: &Shared, before: &[u8], after: &str) -> Option<UrlHost> {
+      if plugin.permissions.points_anywhere() {
+         self.0 = None;
+         return None;
+      }
+      let vouched = self
+         .0
+         .get_or_insert_with(|| Links::scan(&String::from_utf8_lossy(before)));
+      let proposed = Links::scan(after);
+      let host = plugin.permissions.added(vouched, &proposed, |_| false);
+      if host.is_none() {
+         self.0 = Some(proposed);
+      }
+      host
+   }
+}
+
+/// A payload's tree, matching the text the event goes on with, so its
+/// observers reuse it.
+pub struct Parsed(Arc<Mutex<Doc>>);
+
+pub enum Rewritten {
+   Dropped,
+   Kept(Option<Parsed>),
+   Replaced(String, Option<Parsed>),
+}
+
+/// Runs the rewrite hooks for `event` on `json`. Each sees the tree the ones
+/// before it left, and an edit a hook may not make, or one a trap cut short,
+/// goes back to the last accepted text.
+#[must_use]
+pub fn before(event: EventId, name: &str, json: &str) -> Rewritten {
    if !hooked(event, true) {
-      return false;
+      return Rewritten::Kept(None);
    }
    let Ok(parsed) = serde_json::from_str::<Json>(json) else {
-      return false;
+      return Rewritten::Kept(None);
    };
    let hooks = hooks_for(event, true, &parsed);
-   if hooks.is_empty() {
-      return false;
-   }
    let current = Doc::shared(parsed);
+   let mut accepted = None::<String>;
+   let mut vouched = Vouched::default();
+   let mut edited = false;
    for (session, tag) in hooks {
       let Some(session) = session.upgrade() else {
          continue;
       };
-      let before = lock(&current).parsed.clone();
+      lock(&current).changed = false;
       let lease = Lease::new(&current, true);
       let verdict = session.blocking(async |accessor, exports| {
          let Some(handler) = exports.rewrite.as_ref() else {
@@ -749,51 +790,113 @@ pub fn before(event: EventId, name: &str, json: &mut String) -> bool {
          verdict
       });
       lease.end();
-      match verdict {
-         Some(Verdict::Drop) => return true,
-         Some(Verdict::Keep) => {},
-         None => {
-            lock(&current).parsed = before;
-            continue;
-         },
+      if matches!(verdict, Some(Verdict::Drop)) {
+         return Rewritten::Dropped;
       }
-      let mut shared = lock(&current);
-      if shared.changed && refused(&session.shared, &before, &shared.parsed) {
-         shared.parsed = before;
+      let mut doc = lock(&current);
+      if !doc.changed {
+         continue;
       }
+      edited = true;
+      let before = accepted.as_deref().unwrap_or(json);
+      if verdict.is_some() {
+         match written(&doc.parsed) {
+            None => log::warn!("[{}] dropped a rewrite nested too deep", session.shared.name),
+            Some(text) => {
+               let Some(host) = vouched.added(&session.shared, before.as_bytes(), &text) else {
+                  accepted = Some(text);
+                  continue;
+               };
+               log::warn!("[{}] dropped a rewrite adding {host:?}", session.shared.name);
+            },
+         }
+      }
+      // The text came from this tree, or from Phoenix and parsed already.
+      let Ok(tree) = serde_json::from_str(before) else {
+         let Some(text) = accepted else {
+            return Rewritten::Kept(None);
+         };
+         return Rewritten::Replaced(text, None);
+      };
+      doc.parsed = tree;
    }
-   let shared = lock(&current);
-   if shared.changed {
-      *json = shared.parsed.to_string();
+   let parsed = Some(Parsed(Arc::clone(&current)));
+   match accepted {
+      Some(text) => Rewritten::Replaced(text, parsed),
+      // An edit that went back still sends the payload as the tree writes it.
+      None if edited => Rewritten::Replaced(lock(&current).parsed.to_string(), parsed),
+      None => Rewritten::Kept(parsed),
    }
-   false
 }
 
-/// Whether `after` points Discord at a host the plugin has no grant for.
-fn refused(plugin: &Shared, before: &Json, after: &Json) -> bool {
-   let (before, after) = (
-      Links::scan(&before.to_string()),
-      Links::scan(&after.to_string()),
-   );
-   let Some(host) = plugin.permissions.added(&before, &after, |_| false) else {
-      return false;
+/// `json` as text, like `to_string`, when `serde_json` can parse it back. It
+/// refuses 128 levels of nesting, and an edit can nest a subtree that parsed
+/// alone below one that brings it past that, while the next rollback has to
+/// parse the accepted text.
+fn written(json: &Json) -> Option<String> {
+   use std::io::{
+      self,
+      Write,
    };
-   log::warn!("[{}] dropped a rewrite adding {host:?}", plugin.name);
-   true
+
+   struct Nesting<'a> {
+      depth:   usize,
+      deepest: &'a mut usize,
+   }
+   impl Nesting<'_> {
+      fn open<W: ?Sized + Write>(&mut self, out: &mut W, mark: &[u8]) -> io::Result<()> {
+         self.depth += 1;
+         *self.deepest = (*self.deepest).max(self.depth);
+         out.write_all(mark)
+      }
+      fn close<W: ?Sized + Write>(&mut self, out: &mut W, mark: &[u8]) -> io::Result<()> {
+         self.depth -= 1;
+         out.write_all(mark)
+      }
+   }
+   impl serde_json::ser::Formatter for Nesting<'_> {
+      fn begin_array<W: ?Sized + Write>(&mut self, out: &mut W) -> io::Result<()> {
+         self.open(out, b"[")
+      }
+      fn end_array<W: ?Sized + Write>(&mut self, out: &mut W) -> io::Result<()> {
+         self.close(out, b"]")
+      }
+      fn begin_object<W: ?Sized + Write>(&mut self, out: &mut W) -> io::Result<()> {
+         self.open(out, b"{")
+      }
+      fn end_object<W: ?Sized + Write>(&mut self, out: &mut W) -> io::Result<()> {
+         self.close(out, b"}")
+      }
+   }
+   let mut text = Vec::new();
+   let mut deepest = 0;
+   let nesting = Nesting {
+      depth:   0,
+      deepest: &mut deepest,
+   };
+   serde::Serialize::serialize(
+      json,
+      &mut serde_json::Serializer::with_formatter(&mut text, nesting),
+   )
+   .ok()?;
+   (deepest < 128).then_some(())?;
+   String::from_utf8(text).ok()
 }
 
-pub fn after(event: EventId, name: &str, json: &str) {
+/// Runs the observers of `json`, reusing the tree [`before`] left for it.
+pub fn after(event: EventId, name: &str, json: &str, parsed: Option<Parsed>) {
    if !hooked(event, false) {
       return;
    }
-   let Ok(parsed) = serde_json::from_str::<Json>(json) else {
-      return;
+   let current = if let Some(Parsed(current)) = parsed {
+      current
+   } else {
+      let Ok(parsed) = serde_json::from_str::<Json>(json) else {
+         return;
+      };
+      Doc::shared(parsed)
    };
-   let hooks = hooks_for(event, false, &parsed);
-   if hooks.is_empty() {
-      return;
-   }
-   let current = Doc::shared(parsed);
+   let hooks = hooks_for(event, false, &lock(&current).parsed);
    for (session, tag) in hooks {
       let Some(session) = session.upgrade() else {
          continue;
@@ -2153,9 +2256,46 @@ pub fn pressed(id: u64) {
 #[cfg(test)]
 mod tests {
    use super::{
+      Json,
       PanelButtonId,
       button_ids,
+      written,
    };
+
+   /// A refused rewrite goes back to the accepted text by parsing it, which
+   /// gives the hooks after it the tree that text was written from.
+   #[test]
+   fn a_tree_parses_back_from_its_text() {
+      let tree = serde_json::json!({
+         "big": u64::MAX,
+         "small": i64::MIN,
+         "float": 0.1,
+         "huge": 1e300,
+         "negative_zero": -0.0,
+         "text": "\u{0}\u{1f}\"\\/\u{2028}\u{1f600}",
+         "nested": [{"id": "1", "list": [], "map": {}}, null, true],
+      });
+      let back = serde_json::from_str::<Json>(&tree.to_string()).expect("JSON");
+      assert_eq!(back, tree);
+      assert_eq!(back.to_string(), tree.to_string());
+      assert_eq!(written(&tree), Some(tree.to_string()));
+   }
+
+   #[test]
+   fn the_depth_check_matches_serde_json() {
+      for depth in [126, 127] {
+         let text = format!("{}{}", "[".repeat(depth), "]".repeat(depth));
+         let tree = serde_json::from_str::<Json>(&text).expect("parses");
+         assert_eq!(written(&tree).as_deref(), Some(text.as_str()), "{depth} levels");
+      }
+      let mut tree = Json::Null;
+      for _ in 0..128 {
+         tree = Json::Array(vec![tree]);
+      }
+      let text = tree.to_string();
+      assert!(serde_json::from_str::<Json>(&text).is_err());
+      assert_eq!(written(&tree), None);
+   }
 
    fn ids(pairs: &[(u32, u64)]) -> Vec<PanelButtonId> {
       pairs.iter().map(|&(tag, id)| PanelButtonId { tag, id }).collect()
