@@ -28,6 +28,10 @@ use std::{
 };
 
 use phoenix_hook::image::Image;
+use phoenix_runtime::located::{
+   rebase,
+   span,
+};
 use phoenix_sigs::{
    Found,
    index::{
@@ -484,17 +488,6 @@ pub fn save() {
    }
 }
 
-/// The image's address range.
-fn span(image: &Image<'_>) -> Option<(u64, u64)> {
-   let base = image.segments.iter().map(|segment| segment.addr).min()?;
-   let end = image
-      .segments
-      .iter()
-      .map(|segment| segment.addr + segment.bytes.len())
-      .max()?;
-   Some((u64::try_from(base).ok()?, u64::try_from(end).ok()?))
-}
-
 /// This Discord file and these locators: the file's size and modification
 /// time, its unwind table or build ID, and the locators' source hash.
 fn key(image: &Image<'_>) -> String {
@@ -522,49 +515,4 @@ fn fnv(bytes: &[u8]) -> u64 {
    bytes.iter().fold(0xCBF2_9CE4_8422_2325, |hash, &byte| {
       (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01B3)
    })
-}
-
-/// Moves every number in `value` that lies inside `old` by `moved`: the saved
-/// addresses. Offsets and sizes are far smaller than any image address, so
-/// none of them falls inside.
-fn rebase(value: &mut Value, old: std::ops::Range<u64>, moved: u64) {
-   match value {
-      Value::Number(number) => {
-         if let Some(addr) = number.as_u64()
-            && old.contains(&addr)
-         {
-            *number = addr.wrapping_add(moved).into();
-         }
-      },
-      Value::Array(items) => {
-         for item in items {
-            rebase(item, old.clone(), moved);
-         }
-      },
-      Value::Object(fields) => {
-         for field in fields.values_mut() {
-            rebase(field, old.clone(), moved);
-         }
-      },
-      Value::Null | Value::Bool(_) | Value::String(_) => {},
-   }
-}
-
-#[cfg(test)]
-mod tests {
-   use super::*;
-
-   #[test]
-   fn rebase_moves_only_addresses() {
-      let mut value = serde_json::json!({
-         "Ok": { "func": 0x1_4000_1000_u64, "offset": 0x88, "list": [0x1_4000_2000_u64, 3] }
-      });
-      rebase(&mut value, 0x1_4000_0000..0x1_5000_0000, 0x10_0000);
-      assert_eq!(
-         value,
-         serde_json::json!({
-            "Ok": { "func": 0x1_4010_1000_u64, "offset": 0x88, "list": [0x1_4010_2000_u64, 3] }
-         })
-      );
-   }
 }

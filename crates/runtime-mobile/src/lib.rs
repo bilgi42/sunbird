@@ -17,6 +17,7 @@ mod host;
 mod js;
 #[cfg(target_os = "android")] mod jvm;
 #[cfg(target_os = "android")] mod loader;
+#[cfg(target_os = "android")] mod located;
 mod patches;
 mod picker;
 mod settings;
@@ -26,12 +27,6 @@ mod socket;
 
 pub(crate) use phoenix_runtime::highlight;
 
-#[cfg(target_os = "android")]
-use std::sync::{
-   Arc,
-   Mutex,
-   PoisonError,
-};
 use std::{
    ffi::c_void,
    path::{
@@ -82,11 +77,6 @@ use phoenix_runtime::{
       StoreError,
    },
 };
-#[cfg(target_os = "android")]
-use phoenix_sigs::index::{
-   Index,
-   Isa,
-};
 use rquickjs::{
    Ctx,
    Object,
@@ -98,45 +88,6 @@ use crate::patches::banners::{
 };
 
 struct Mobile;
-
-/// The index the staff and emoji locators share at startup, built by whichever
-/// runs first and freed once both finish, since it holds tens of MB.
-#[cfg(target_os = "android")]
-static INDEX: Mutex<(Option<Arc<Index<'static>>>, usize)> = Mutex::new((None, 0));
-
-/// Runs `locate` on the shared startup index while it is live, or on a
-/// temporary index once startup has freed it. `startup` marks the two locators
-/// (`staff` and `emoji`) that release the shared index once both finish.
-#[cfg(target_os = "android")]
-fn with_index<T>(
-   image: &'static Image<'static>,
-   startup: bool,
-   locate: impl FnOnce(&Index<'static>) -> phoenix_sigs::Found<T>,
-) -> phoenix_sigs::Found<T> {
-   const USERS: usize = 2;
-   let index = {
-      let mut shared = INDEX.lock().unwrap_or_else(PoisonError::into_inner);
-      (shared.1 < USERS).then(|| {
-         Arc::clone(
-            shared
-               .0
-               .get_or_insert_with(|| Arc::new(Index::new(image, Isa::HOST))),
-         )
-      })
-   };
-   let found = match &index {
-      Some(index) => locate(index),
-      None => locate(&Index::new(image, Isa::HOST)),
-   };
-   if startup {
-      let mut shared = INDEX.lock().unwrap_or_else(PoisonError::into_inner);
-      shared.1 += 1;
-      if shared.1 >= USERS {
-         shared.0 = None;
-      }
-   }
-   found
-}
 
 /// Starts phoenix inside Phoenix's mobile client.
 pub fn start(home: PathBuf, bundled: Vec<Plugin>) -> Result<Started, Error> {

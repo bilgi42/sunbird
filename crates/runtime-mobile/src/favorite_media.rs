@@ -21,7 +21,7 @@ static HOLDS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 pub fn take() -> Result<u64, UiRefusal> {
    let patches = PATCHES.get_or_init(|| {
       let state = phoenix_runtime::state()?;
-      crate::with_index(&state.image, false, mobile::viewer_star)
+      crate::located::get("viewer_star", &state.image, false, mobile::viewer_star)
          .inspect_err(|err| log::warn!("favorite media: {err}"))
          .ok()
    });

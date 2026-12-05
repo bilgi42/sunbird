@@ -97,14 +97,34 @@ pub fn table() -> Option<&'static Table> {
    TABLE.get()
 }
 
-/// Reads the numbers from the APK the app runs from. Takes about 100 ms, so
-/// it runs off the threads that wait on it.
+/// Reads the numbers from the APK the app runs from, or from what the last
+/// start saved for the same APK. Reading the APK takes 50 to 100 ms, so this
+/// runs off the threads that wait on it.
 #[cfg(target_os = "android")]
 pub fn load() -> Result<(), LoadError> {
    let path = base_apk()?;
-   let map = Map::open(&path).map_err(|source| LoadError::Io { path, source })?;
    let names = phoenix_wire::names::all();
+   // The loader ships inside the APK, so a stamp that still matches means the
+   // same Discord and the same names.
+   let saved = phoenix_runtime::state()
+      .map(|state| state.home.join("host-names.json"))
+      .zip(phoenix_runtime::located::stamp(&path));
+   if let Some((file, stamp)) = &saved
+      && let Some((_, numbers)) = std::fs::read(file)
+         .ok()
+         .and_then(|bytes| serde_json::from_slice::<(String, Vec<Option<u16>>)>(&bytes).ok())
+         .filter(|(saved, numbers)| saved == stamp && numbers.len() == names.len())
+   {
+      keep(&names, numbers);
+      return Ok(());
+   }
+   let map = Map::open(&path).map_err(|source| LoadError::Io { path, source })?;
    let numbers = patcher::host_names(map.bytes(), &names).map_err(LoadError::Names)?;
+   if let Some((file, stamp)) = saved
+      && let Err(err) = phoenix_runtime::located::save(&file, &(stamp, &numbers))
+   {
+      log::warn!("host names: could not save {}: {err}", file.display());
+   }
    keep(&names, numbers);
    Ok(())
 }

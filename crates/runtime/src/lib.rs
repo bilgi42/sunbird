@@ -51,6 +51,7 @@ pub mod initial_plugins;
 pub mod installer;
 pub mod js;
 pub mod local;
+pub mod located;
 pub mod permissions;
 mod platform;
 mod plugin_platform;

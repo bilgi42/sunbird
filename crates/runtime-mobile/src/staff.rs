@@ -58,7 +58,7 @@ mod imp {
    }
 
    fn locate(image: &'static Image<'static>) -> Option<Field> {
-      crate::with_index(image, true, staff::staff)
+      crate::located::get("staff", image, true, staff::staff)
          .map(|staff| staff.field)
          .inspect_err(|err| log::warn!("staff: {err}, leaving flag_override as is"))
          .ok()
@@ -122,7 +122,7 @@ mod imp {
    pub const unsafe fn apply(_state: *mut c_void) {}
 
    fn hook(image: &'static Image<'static>) -> Option<Inline> {
-      let target = crate::with_index(image, true, staff::staff)
+      let target = crate::located::get("staff", image, true, staff::staff)
          .and_then(|staff| {
             staff
                .check
