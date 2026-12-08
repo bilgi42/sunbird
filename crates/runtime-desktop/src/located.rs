@@ -145,6 +145,10 @@ use phoenix_sigs::{
          self,
          Views,
       },
+      voice_click::{
+         self,
+         VoiceClick,
+      },
    },
 };
 use serde::{
@@ -346,6 +350,8 @@ pub static MESSAGE_ROW: Locator<MessageRow> =
    Locator::new("message::message_row", |ix| message::message_row(ix));
 pub static SCALE_FADE: Locator<ScaleFade> =
    Locator::new("scale_fade::scale_fade", |ix| scale_fade::scale_fade(ix));
+pub static VOICE_CLICK: Locator<VoiceClick> =
+   Locator::new("voice_click::voice_click", |ix| voice_click::voice_click(ix));
 pub static FOLDER_GRID: Locator<locate::folder_icon::FolderGrid> =
    Locator::new("folder_icon::folder_grid", |ix| {
       let interactivity = GPUI_LAYOUTS.get(ix)?.div.interactivity_size;
@@ -411,6 +417,8 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
       &MESSAGE_ROW,
       // Reads the server list entry's body, which `server_list` hooks.
       &FOLDER_GRID,
+      // Reads the channel row, which `channels` hooks.
+      &VOICE_CLICK,
    ];
    let missing = cache().as_ref().map(|cache| {
       locators

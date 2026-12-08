@@ -99,6 +99,8 @@ pub mod video;
 #[cfg(desktop_locators)]
 pub mod views;
 #[cfg(desktop_locators)]
+pub mod voice_click;
+#[cfg(desktop_locators)]
 pub mod titlebar;
 #[cfg(desktop_locators)]
 pub mod wheel;
@@ -1576,6 +1578,22 @@ pub const LOCATORS: &[Locator] = &[
                || "no window".to_owned(),
                |args| format!("window +{:#x}, app +{:#x}", args.window, args.app)
             )
+         ))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "voice row click",
+      families: DESKTOP,
+      run:      |ix| {
+         let found = voice_click::voice_click(ix)?;
+         Ok(format!(
+            "press call {:#x} (vtable {:#x}), on_click call {:#x} (vtable {:#x}, channel +{:#x})",
+            found.press.call,
+            found.press.vtable,
+            found.click.call,
+            found.click.vtable,
+            found.channel
          ))
       },
    },

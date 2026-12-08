@@ -61,6 +61,7 @@ pub enum Hold {
    NoMessageFade,
    CtrlEnterSend,
    GifPaste,
+   VoiceDoubleClick,
 }
 
 struct Held {
@@ -99,6 +100,7 @@ pub fn take(owner: &str, hold: Hold) -> Option<u64> {
       Hold::GifPaste => crate::gif_paste::ready(),
       #[cfg(not(any(x86_desktop, arm64_desktop)))]
       Hold::GifPaste => false,
+      Hold::VoiceDoubleClick => crate::voice_click::ready(),
       Hold::QuickReactions(_) => reactions::ready(),
       Hold::SoundVolume(_) => sound_volume::ready(),
       Hold::HiddenGift => composer::hide_gift(true),
@@ -174,6 +176,7 @@ fn drop_where(gone: impl Fn(&Held) -> bool) {
          | Hold::NativeTitlebar
          | Hold::CtrlEnterSend
          | Hold::GifPaste
+         | Hold::VoiceDoubleClick
          | Hold::StreamQuality
          | Hold::SuperReactions
          | Hold::HiddenCalls
@@ -222,6 +225,7 @@ fn apply(held: &[Held]) {
    crate::gif_paste::enable(held.iter().any(|entry| entry.hold == Hold::GifPaste));
    stream::unlock(held.iter().any(|entry| entry.hold == Hold::StreamQuality));
    super_reactions::enable(held.iter().any(|entry| entry.hold == Hold::SuperReactions));
+   crate::voice_click::enable(held.iter().any(|entry| entry.hold == Hold::VoiceDoubleClick));
    call_buttons::hide(held.iter().any(|entry| entry.hold == Hold::HiddenCalls));
    composer::hide_rows(held.iter().filter_map(|entry| {
       if let Hold::HiddenRow(row) = entry.hold { Some(row) } else { None }

@@ -135,6 +135,34 @@ fn main() -> misstep::Result<()> {
          }
          Ok(())
       },
+      Some("vt") => {
+         let ix = Index::new(image, isa_of(image, parsed.machine()));
+         let row = ix.func(addr(2)?).map_err(misstep::Report::msg)?;
+         let mut seen = std::collections::BTreeSet::new();
+         let vt = |at: usize| -> Option<String> {
+            let w = (0..6).map(|i| ix.image.read_usize(at + 8 * i)).collect::<Option<Vec<_>>>()?;
+            ((w[0] == 0 || ix.image.is_code(w[0])) && w[1] < 0x400 && w[2].is_power_of_two() && w[2] <= 16 && w[4] == w[5] && ix.image.is_code(w[5]) && ix.image.is_code(w[3]))
+               .then(|| format!("vtable {at:#x} size {:#x} call {:#x}", w[1], w[5]))
+         };
+         for step in row.steps() {
+            let phoenix_sigs::index::Op::Call(target) = step.op else { continue };
+            let Ok(func) = ix.func(target) else { continue };
+            let steps = func.flat_steps();
+            if steps.len() > 64 { continue; }
+            for inner in &steps {
+               if let phoenix_sigs::index::Op::Addr { target: t, .. } = inner.op && let Some(line) = vt(t) && seen.insert(t) {
+                  let offs = steps.iter().filter_map(|s| match s.op { phoenix_sigs::index::Op::Offset { offset, .. } => Some(format!("{offset:#x}")), _ => None }).collect::<Vec<_>>().join(",");
+                  println!("site {:#x} helper {target:#x} {line} offsets [{offs}]", step.at);
+               }
+            }
+         }
+         for step in row.steps() {
+            if let phoenix_sigs::index::Op::Addr { target: t, .. } = step.op && let Some(line) = vt(t) && seen.insert(t) {
+               println!("row {:#x} {line}", step.at);
+            }
+         }
+         Ok(())
+      },
       Some("explain") => {
          let ix = Index::new(image, isa_of(image, parsed.machine()));
          explain(&ix, addr(2)?, base);

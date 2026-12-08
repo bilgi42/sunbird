@@ -243,6 +243,12 @@ unsafe extern "C" fn get_detour(out: *mut u8, client: *const usize, channel: u64
    unsafe { orig(out, client, channel) }
 }
 
+/// Whether the command runner is located, so [`run`] can work once a client
+/// is seen.
+pub fn located() -> bool {
+   RUNNER.get().is_some()
+}
+
 /// Runs `request` (`{"type": name, ...args}`) as the account in front and
 /// returns the reply JSON. Keep the client through invalidation because a
 /// command can switch the active account.

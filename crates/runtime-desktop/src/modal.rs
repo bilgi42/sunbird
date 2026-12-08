@@ -1486,6 +1486,11 @@ pub fn hovered(hitbox: *const c_void, window: *const c_void) -> bool {
       .is_some_and(|sym| unsafe { (sym.is_hovered)(hitbox, window) })
 }
 
+/// Whether [`hovered`] can test a hitbox.
+pub fn tests_hover() -> bool {
+   DISMISS_SYM.get().is_some()
+}
+
 /// Ends the mouse event `app` is dispatching (`cx.stop_propagation()`), so no
 /// later listener sees it. False when `propagate_event` was not located.
 ///

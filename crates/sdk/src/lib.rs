@@ -133,6 +133,9 @@ names! {
       /// A GIF chosen in the picker goes into the message box as its link instead of being
       /// sent. Desktop.
       GifPaste = "gif-paste",
+      /// A voice or stage channel in the channel list joins on a double click instead of a
+      /// single one. Desktop.
+      VoiceDoubleClick = "voice-double-click",
    }
 }
 

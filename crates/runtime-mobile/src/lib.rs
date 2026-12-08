@@ -312,7 +312,8 @@ impl Platform for Mobile {
          | Tweak::WheelLineHeight
          | Tweak::NoAnimationMessageFade
          | Tweak::CtrlEnterSend
-         | Tweak::GifPaste => Err(UiRefusal::NotOnThisPlatform),
+         | Tweak::GifPaste
+         | Tweak::VoiceDoubleClick => Err(UiRefusal::NotOnThisPlatform),
       }
    }
 

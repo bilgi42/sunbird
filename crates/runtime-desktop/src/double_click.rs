@@ -37,9 +37,9 @@ use crate::{
 /// `gpui::MouseDownEvent`, measured on build 2233: `click_count` and the
 /// `MouseButton` byte, where `Left` is 2 and `Right` 3 past the two
 /// `Navigate` niches.
-const CLICK_COUNT: usize = 0x8;
-const BUTTON: usize = 0x10;
-const LEFT: u8 = 2;
+pub const CLICK_COUNT: usize = 0x8;
+pub const BUTTON: usize = 0x10;
+pub const LEFT: u8 = 2;
 const RIGHT: u8 = 3;
 const PRESS_WINDOW: Duration = Duration::from_secs(2);
 

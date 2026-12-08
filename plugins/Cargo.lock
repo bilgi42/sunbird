@@ -673,6 +673,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "voice-double-click"
+version = "0.1.0"
+dependencies = [
+ "sunbird-sdk",
+]
+
+[[package]]
 name = "voice-indicator"
 version = "0.1.0"
 dependencies = [

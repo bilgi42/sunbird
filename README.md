@@ -125,6 +125,7 @@ The bundled plugins live in [`plugins/`](plugins/). CI bundles them with esbuild
 | [`notification-volume`](plugins/notification-volume) | Plays notification, call and other app sounds quieter (Desktop) |
 | [`scroll-speed-fix`](plugins/scroll-speed-fix) | Fixes slow mouse wheel scrolling in messages and DMs when Discord is zoomed in (Linux desktop) |
 | [`taptap`](plugins/taptap) | Double-tap a message to reply, or your own to edit |
+| [`voice-double-click`](plugins/voice-double-click) | Joins a voice channel on a double click instead of a single one (Desktop) |
 
 </details>
 
