@@ -39,6 +39,7 @@ members  = [
   "no-profile-themes",
   "no-reply-mention",
   "notification-volume",
+  "pin-dms",
   "questify",
   "quick-delete",
   "read-all",

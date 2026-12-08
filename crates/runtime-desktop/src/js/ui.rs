@@ -900,6 +900,7 @@ fn build_menu_context<'js>(
       MenuTarget::User => ("user", "userId"),
       MenuTarget::Channel => ("channel", "channelId"),
       MenuTarget::Guild => ("guild", "guildId"),
+      MenuTarget::Dm => ("dm", "channelId"),
       // Message rows are called with `build_message_context` instead.
       MenuTarget::Message => ("message", "messageId"),
    };

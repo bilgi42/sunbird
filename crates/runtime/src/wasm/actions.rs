@@ -161,6 +161,15 @@ impl Guest {
       self.register_action(tag, from_wit(target), action)
    }
 
+   /// A row in the menu on a DM, which only Desktop draws.
+   pub(crate) fn add_dm_menu_row(
+      &mut self,
+      tag: u32,
+      action: ui::MenuAction,
+   ) -> Result<Resource<Action>, ui::UiError> {
+      self.register_action(tag, MenuTarget::Dm, action)
+   }
+
    pub(crate) fn add_gif_action(
       &mut self,
       tag: u32,
@@ -363,7 +372,7 @@ const fn to_wit(target: MenuTarget) -> Option<ui::MenuTarget> {
       MenuTarget::User => Some(ui::MenuTarget::User),
       MenuTarget::Channel => Some(ui::MenuTarget::Channel),
       MenuTarget::Guild => Some(ui::MenuTarget::Guild),
-      MenuTarget::Message => None,
+      MenuTarget::Message | MenuTarget::Dm => None,
    }
 }
 
@@ -371,6 +380,14 @@ const fn to_wit(target: MenuTarget) -> Option<ui::MenuTarget> {
 #[must_use]
 pub fn menu_asked(id: u64, target: MenuTarget, on: u64) -> Option<bool> {
    let (session, tag) = registered(id)?;
+   if target == MenuTarget::Dm {
+      return session.blocking(async |accessor, exports| {
+         let Some(handler) = exports.dm_menu.as_ref() else {
+            return Ok(false);
+         };
+         handler.call_dm_menu_action_visible(accessor, tag, on).await
+      });
+   }
    let target = to_wit(target)?;
    session.blocking(async |accessor, exports| {
       let Some(handler) = exports.menu.as_ref() else {
@@ -385,13 +402,22 @@ pub fn menu_asked(id: u64, target: MenuTarget, on: u64) -> Option<bool> {
 #[must_use]
 pub fn menu_children(id: u64, target: MenuTarget, on: u64) -> Option<Vec<ChoiceSpec>> {
    let (session, tag) = registered(id)?;
-   let target = to_wit(target)?;
-   let rows = session.blocking(async |accessor, exports| {
-      let Some(handler) = exports.menu.as_ref() else {
-         return Ok(Vec::new());
-      };
-      handler.call_menu_children(accessor, tag, target, on).await
-   })?;
+   let rows = if target == MenuTarget::Dm {
+      session.blocking(async |accessor, exports| {
+         let Some(handler) = exports.dm_menu.as_ref() else {
+            return Ok(Vec::new());
+         };
+         handler.call_dm_menu_children(accessor, tag, on).await
+      })?
+   } else {
+      let target = to_wit(target)?;
+      session.blocking(async |accessor, exports| {
+         let Some(handler) = exports.menu.as_ref() else {
+            return Ok(Vec::new());
+         };
+         handler.call_menu_children(accessor, tag, target, on).await
+      })?
+   };
    Some(
       rows
          .into_iter()
@@ -407,6 +433,20 @@ pub fn menu_children(id: u64, target: MenuTarget, on: u64) -> Option<Vec<ChoiceS
 }
 
 pub fn menu_press(id: u64, child: Option<u32>, target: MenuTarget, on: u64) {
+   if target == MenuTarget::Dm {
+      let Some((session, tag)) = registered(id) else {
+         return;
+      };
+      session.run(Box::new(move |accessor, instance| {
+         Box::pin(async move {
+            let Some(handler) = instance.dm_menu.as_ref() else {
+               return Ok(());
+            };
+            handler.call_on_dm_menu_action(accessor, tag, child, on).await
+         })
+      }));
+      return;
+   }
    let (Some((session, tag)), Some(target)) = (registered(id), to_wit(target)) else {
       return;
    };

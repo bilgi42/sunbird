@@ -1053,6 +1053,82 @@ pub fn target_menus(ix: &Index<'_>, item_size: usize) -> Found<TargetMenus> {
    })
 }
 
+/// What tells a DM's menus apart.
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+pub struct DmMenus {
+   /// Where the person menu's options, the builder's fourth argument after
+   /// the return slot, keep the `Option<ChannelId>` of the DM it opened on.
+   pub channel: isize,
+   /// `fn(out: &mut Vec<MenuItem>, channel, cx) -> out`, the group DM menu,
+   /// which hands its rows back to its caller like the message menu does.
+   pub group:   usize,
+}
+
+/// The person menu's DM channel and the group DM menu, on x86-64 Linux only,
+/// the one build their rows were tried on. `user` is the person menu's
+/// builder.
+///
+/// The person menu on a DM is the person menu with the DM's channel in its
+/// options, which the overlay's DM menu shows plainly: it names itself
+/// `...DMUserContextMenu` and stores `Some(channel)` in the options it hands
+/// the builder.
+#[cfg(desktop_locators)]
+pub fn dm_menus(ix: &Index<'_>, user: usize) -> Found<DmMenus> {
+   /// How far before the name a literal holding it can start.
+   const PREFIX: usize = 16;
+   if ix.isa != (crate::index::Isa::X86_64 { win64: false })
+      || ix.image.format != phoenix_hook::image::Format::Elf
+   {
+      return Err("unsupported desktop target".to_owned());
+   }
+   let callers = ix
+      .func(user)?
+      .callers()
+      .iter()
+      .map(|caller| caller.start)
+      .collect::<Vec<_>>();
+   let mut named = ix
+      .text(b"DMUserContextMenu")
+      .into_iter()
+      .flat_map(|hit| ix.loads_of(hit.saturating_sub(PREFIX)..hit + 1))
+      .filter_map(|(site, _)| ix.function(site).map(|func| func.start))
+      .filter(|start| callers.contains(start))
+      .collect::<Vec<_>>();
+   named.sort_unstable();
+   named.dedup();
+   let dm = one("the DM person menu", &named)?;
+   let channel = ix.isa.slot_arg(1).ok_or("no register for the channel")?;
+   let steps = ix.func(dm)?.steps();
+   let some = |base: Reg, offset: isize| {
+      steps.iter().any(|step| {
+         matches!(
+            step.op,
+            Op::Store { value: Value::Imm(1), base: at, offset: field, size: 8 }
+               if at == base && field == offset
+         )
+      })
+   };
+   let mut fields = steps
+      .iter()
+      .filter_map(|step| {
+         match step.op {
+            Op::Store {
+               value: Value::Reg(reg),
+               base,
+               offset,
+               size: 8,
+            } if reg == channel && some(base, offset - 8) => Some(offset - 8),
+            _ => None,
+         }
+      })
+      .collect::<Vec<_>>();
+   fields.sort_unstable();
+   fields.dedup();
+   let channel = one("the DM person menu's channel option", &fields)?;
+   let group = target_menu(ix, "group DM", &[b"EDIT_GDM", b"LEAVE_GROUP_DM", b"COPY_ID_CHANNEL"])?;
+   Ok(DmMenus { channel, group })
+}
+
 /// Mana's icon names in id order: a `MenuItem`'s icon is the index of its
 /// name in this list.
 ///

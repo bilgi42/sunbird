@@ -151,10 +151,29 @@ static TARGET_ORIG: [OnceLock<BuildTargetFn>; 3] =
 static TARGET_ROWS_SLOT: [OnceLock<usize>; 3] =
    [OnceLock::new(), OnceLock::new(), OnceLock::new()];
 
+/// The group DM menu.
+type GroupMenuFn = unsafe extern "C" fn(
+   *mut RawMenuVec,
+   u64,
+   usize,
+   usize,
+   u64,
+   u64,
+   u64,
+   u64,
+) -> *mut RawMenuVec;
+
+/// Where the person menu's options keep the channel of the DM it opened on.
+static DM_CHANNEL_OPTION: OnceLock<isize> = OnceLock::new();
+static GROUP_ORIG: OnceLock<GroupMenuFn> = OnceLock::new();
+
 thread_local! {
    /// `(rows_slot, target)` of the menu currently being built. Only the
    /// matching rows step consumes it so another menu's step cannot steal it.
    static BUILDING: std::cell::Cell<Option<(usize, Target)>> = const { std::cell::Cell::new(None) };
+   /// `(rows_slot, channel)` of the person menu being built on a DM, which
+   /// takes the DM rows after the person rows.
+   static BUILDING_DM: std::cell::Cell<Option<(usize, u64)>> = const { std::cell::Cell::new(None) };
 }
 
 /// Whether this build hooked the menu for `target`.
@@ -164,6 +183,7 @@ pub fn supports(target: MenuTarget) -> bool {
       MenuTarget::User => TARGET_ORIG[0].get().is_some(),
       MenuTarget::Channel => TARGET_ORIG[1].get().is_some(),
       MenuTarget::Guild => TARGET_ORIG[2].get().is_some(),
+      MenuTarget::Dm => DM_CHANNEL_OPTION.get().is_some() && GROUP_ORIG.get().is_some(),
    }
 }
 
@@ -179,6 +199,8 @@ pub enum Target {
    User(u64),
    Channel(u64),
    Guild(u64),
+   /// A DM or a group DM, by its channel.
+   Dm(u64),
 }
 
 impl Target {
@@ -188,18 +210,23 @@ impl Target {
          Self::User(_) => MenuTarget::User,
          Self::Channel(_) => MenuTarget::Channel,
          Self::Guild(_) => MenuTarget::Guild,
+         Self::Dm(_) => MenuTarget::Dm,
       }
    }
 
    const fn id(self) -> u64 {
       match self {
-         Self::Message { id, .. } | Self::User(id) | Self::Channel(id) | Self::Guild(id) => id,
+         Self::Message { id, .. }
+         | Self::User(id)
+         | Self::Channel(id)
+         | Self::Guild(id)
+         | Self::Dm(id) => id,
       }
    }
 }
 
 /// One slot per [`MenuTarget`].
-const KINDS: usize = 4;
+const KINDS: usize = 5;
 
 const fn slot(kind: MenuTarget) -> usize {
    match kind {
@@ -207,6 +234,7 @@ const fn slot(kind: MenuTarget) -> usize {
       MenuTarget::User => 1,
       MenuTarget::Channel => 2,
       MenuTarget::Guild => 3,
+      MenuTarget::Dm => 4,
    }
 }
 
@@ -238,6 +266,7 @@ pub enum Owner {
 }
 
 static ACTIVE_COUNT: [AtomicUsize; KINDS] = [
+   AtomicUsize::new(0),
    AtomicUsize::new(0),
    AtomicUsize::new(0),
    AtomicUsize::new(0),
@@ -461,7 +490,9 @@ fn ensure_worker() -> &'static mpsc::Sender<PendingClick> {
                });
                let message = match click.target {
                   Target::Message { id, channel } => Some((id, channel)),
-                  Target::User(_) | Target::Channel(_) | Target::Guild(_) => None,
+                  Target::User(_) | Target::Channel(_) | Target::Guild(_) | Target::Dm(_) => {
+                     None
+                  },
                };
                match (owner, message) {
                   (Some(Owner::Wasm { action, child }), Some((id, channel))) => {
@@ -857,6 +888,64 @@ fn install_target_menus(image: &Image<'static>, ix: &crate::located::LazyIndex<'
          log::info!("desktop context menu: hooked the {what} menu @ {build:#x}");
       }
    }
+   #[cfg(all(target_os = "linux", x86_desktop))]
+   if TARGET_ORIG[0].get().is_some() {
+      install_dm_menus(image, ix);
+   }
+}
+
+/// Hooks the group DM menu and keeps where the person menu's options name a
+/// DM, so both take the DM rows.
+#[cfg(all(target_os = "linux", x86_desktop))]
+fn install_dm_menus(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+   let menus = match crate::located::DM_MENUS.get(ix) {
+      Ok(menus) => menus,
+      Err(err) => {
+         log::warn!("desktop context menu: {err}, no rows on DMs");
+         return;
+      },
+   };
+   // SAFETY: runs from `prepare` before Discord threads execute; the detour
+   // forwards eight words, as many as `menu::dm_menus` let the menu take.
+   let group = unsafe {
+      crate::hook::<GroupMenuFn>(
+         image,
+         menus.group,
+         group_detour as *const () as usize,
+         "desktop context menu: group DM menu hook failed",
+      )
+   };
+   if let Some(group) = group {
+      let _ = GROUP_ORIG.set(group);
+      let _ = DM_CHANNEL_OPTION.set(menus.channel);
+      log::info!("desktop context menu: hooked the group DM menu @ {:#x}", menus.group);
+   }
+}
+
+#[cfg(all(target_os = "linux", x86_desktop))]
+/// Appends the DM rows to the rows the group DM menu hands back.
+unsafe extern "C" fn group_detour(
+   sret: *mut RawMenuVec,
+   channel: u64,
+   a2: usize,
+   a3: usize,
+   s0: u64,
+   s1: u64,
+   s2: u64,
+   s3: u64,
+) -> *mut RawMenuVec {
+   let Some(&build) = GROUP_ORIG.get() else {
+      return sret;
+   };
+   // SAFETY: forwards all arguments verbatim to the original.
+   let out = unsafe { build(sret, channel, a2, a3, s0, s1, s2, s3) };
+   if !sret.is_null()
+      && active(MenuTarget::Dm) > 0
+      && let Some(menu) = MENU_SYMS.get()
+   {
+      let _ = std::panic::catch_unwind(|| append_plugin_actions(menu, sret, Target::Dm(channel)));
+   }
+   out
 }
 
 unsafe extern "C" fn target_detour<const KIND: usize>(
@@ -879,10 +968,41 @@ unsafe extern "C" fn target_detour<const KIND: usize>(
       _ => Target::Guild(id),
    };
    let held = BUILDING.replace((active(target.kind()) > 0).then_some((rows_slot, target)));
+   let dm = if KIND == 0 && active(MenuTarget::Dm) > 0 {
+      dm_channel(s0).map(|channel| (rows_slot, channel))
+   } else {
+      None
+   };
+   let held_dm = BUILDING_DM.replace(dm);
    // SAFETY: forwards all arguments verbatim to the original builder.
    let out = unsafe { build(sret, id, a2, a3, s0, s1, s2, s3) };
    BUILDING.set(held);
+   BUILDING_DM.set(held_dm);
    out
+}
+
+/// The DM channel the person menu opened on, from its options: the channel it
+/// names when that is one the DM list holds, so a person's menu elsewhere
+/// takes no DM rows.
+fn dm_channel(options: u64) -> Option<u64> {
+   #[cfg(all(target_os = "linux", x86_desktop))]
+   {
+      let &field = DM_CHANNEL_OPTION.get()?;
+      let options = usize::try_from(options).ok().filter(|&at| at != 0)? as *const u8;
+      // SAFETY: the person menu's builder takes its options by pointer here,
+      // live for the call, with an `Option<ChannelId>` at `field`, which
+      // `menu::dm_menus` read from a caller filling it.
+      let (tag, channel) = unsafe {
+         let at = options.offset(field).cast::<u64>();
+         (at.read_unaligned(), at.add(1).read_unaligned())
+      };
+      (tag == 1 && crate::dm_sections::listed(channel)).then_some(channel)
+   }
+   #[cfg(not(all(target_os = "linux", x86_desktop)))]
+   {
+      let _ = options;
+      None
+   }
 }
 
 /// Appends the plugin rows to the items a builder just finished, which is the
@@ -908,6 +1028,17 @@ unsafe extern "C" fn rows_detour<const SLOT: usize>(
       if let Some(menu) = MENU_SYMS.get() {
          let _ = std::panic::catch_unwind(|| {
             append_plugin_actions(menu, items, target);
+         });
+      }
+   }
+   if !items.is_null()
+      && let Some((expected, channel)) = BUILDING_DM.get()
+      && expected == SLOT
+   {
+      BUILDING_DM.set(None);
+      if let Some(menu) = MENU_SYMS.get() {
+         let _ = std::panic::catch_unwind(|| {
+            append_plugin_actions(menu, items, Target::Dm(channel));
          });
       }
    }

@@ -538,6 +538,8 @@ pub enum MenuTarget {
    Channel,
    /// A server in the server list.
    Guild,
+   /// A DM or a group DM in the DM list, by its channel.
+   Dm,
 }
 
 /// A wasm plugin's row in a context menu.
@@ -554,6 +556,22 @@ pub struct WasmAction {
    pub children:    Vec<ChoiceSpec>,
    /// Which menu it sits in.
    pub target:      MenuTarget,
+}
+
+/// A section a plugin pins DMs into at the top of the DM list.
+#[derive(Clone, Debug)]
+pub struct DmSectionSpec {
+   /// What a press on its header comes back as, through
+   /// [`crate::wasm_button_pressed`].
+   pub id:        u64,
+   pub name:      String,
+   /// 0xRRGGBB.
+   pub color:     Option<u32>,
+   /// Draws its DMs at no height, under its header.
+   pub collapsed: bool,
+   /// DM and group DM channels in order. The ones not in the DM list, and
+   /// the ones an earlier section holds, are skipped.
+   pub channels:  Vec<u64>,
 }
 
 /// A wasm plugin's row in the menu a GIF in the GIF picker opens.
@@ -854,6 +872,15 @@ pub trait Platform: Sync {
    fn set_folder_icon(&self, _id: u64, _folder: u64, _url: &str) -> Result<(), UiRefusal> {
       Err(UiRefusal::NotOnThisPlatform)
    }
+
+   /// Puts `sections` at the top of the DM list as plugin sections `id`, in
+   /// place of what `id` put there before, above the DMs no section holds.
+   fn show_dm_sections(&self, _id: u64, _sections: &[DmSectionSpec]) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   /// Takes plugin sections `id` out of the DM list.
+   fn remove_dm_sections(&self, _id: u64) {}
 
    /// Takes `shortcut` from Discord as wasm shortcut `id`. A press reaches
    /// [`crate::wasm_button_pressed`].

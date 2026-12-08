@@ -284,6 +284,10 @@ pub static TARGET_MENUS: Locator<TargetMenus> = Locator::new("menu::target_menus
    let item = MESSAGE_CONTEXT_MENU.get(ix)?.layout.size;
    menu::target_menus(ix, item)
 });
+#[cfg(all(target_os = "linux", x86_desktop))]
+pub static DM_MENUS: Locator<menu::DmMenus> = Locator::new("menu::dm_menus", |ix| {
+   menu::dm_menus(ix, TARGET_MENUS.get(ix)?.user)
+});
 pub static DM_ROW: Locator<DmRow> = Locator::new("rows::dm_row", |ix| rows::dm_row(ix));
 #[cfg(target_os = "linux")]
 pub static PRIMARY_DISPLAY: Locator<locate::LinuxPrimaryDisplay> =
@@ -330,6 +334,9 @@ pub static SELECTABLE: Locator<Selectable> =
    Locator::new("selectable::selectable", |ix| selectable::selectable(ix));
 pub static RAIL_LIST: Locator<List> = Locator::new("rail::list", |ix| rail::list(ix));
 pub static RAIL_ITEM: Locator<usize> = Locator::new("rail::item", |ix| rail::item(ix));
+#[cfg(all(target_os = "linux", x86_desktop))]
+pub static DM_LIST: Locator<locate::dm_list::DmList> =
+   Locator::new("dm_list::dm_list", |ix| locate::dm_list::dm_list(ix));
 pub static DISMISS_STACK: Locator<DismissStack> =
    Locator::new("dismiss_stack::dismiss_stack", |ix| {
       dismiss_stack::dismiss_stack(ix)
@@ -403,6 +410,8 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
       &PENDING_COUNTS,
       &SELECTABLE,
       &RAIL_ITEM,
+      #[cfg(all(target_os = "linux", x86_desktop))]
+      &DM_LIST,
       &DISMISS_STACK,
       &CHANNEL_SIDEBAR,
       &STREAM_QUALITY,

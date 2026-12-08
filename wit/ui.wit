@@ -338,6 +338,25 @@ interface ui {
       buttons: list<panel-button>,
    }
 
+   /// A section of the DM list that a plugin pins DMs into.
+   record dm-section {
+      /// Gets `press` when the section's header is clicked.
+      tag: u32,
+      name: string,
+      color: option<rgb>,
+      /// Keeps the section's DMs out of sight under its header.
+      collapsed: bool,
+      /// DM and group DM channels in order. The ones not in the DM list are skipped, and so are
+      /// the ones an earlier section holds.
+      channels: list<snowflake>,
+   }
+
+   /// Sections at the top of the DM list. Dropping it puts the DM list back in Discord's order.
+   resource dm-sections {
+      /// Draws `sections` in place of the ones drawn before.
+      update: func(sections: list<dm-section>);
+   }
+
    /// A panel above the account row at the foot of the channel list. Dropping it takes it down.
    resource user-panel {
       /// Draws it anew, or hides it until the next `update` with `none`.
@@ -370,6 +389,9 @@ interface ui {
    add-message-action: func(tag: u32, action: message-action) -> result<action, ui-error>;
    /// A row in the context menu on a person, a channel or a server. Desktop only.
    add-menu-action: func(tag: u32, target: menu-target, action: menu-action) -> result<action, ui-error>;
+   /// A row in the context menu on a DM or a group DM in the DM list, under Discord's own rows,
+   /// with callbacks on `dm-menu-handler`. Desktop only, and x86-64 Linux only for now.
+   add-dm-menu-action: func(tag: u32, action: menu-action) -> result<action, ui-error>;
    /// A row in the menu a right click on a GIF in the GIF picker opens. Its tag gets
    /// `gif-handler.on-gif-action`. Desktop only.
    add-gif-action: func(tag: u32, row: choice) -> result<gif-action, ui-error>;
@@ -402,6 +424,9 @@ interface ui {
    /// A user panel showing `panel`, or hidden until its first `update` with `none`. Desktop
    /// only.
    add-user-panel: func(panel: option<panel>) -> result<user-panel, ui-error>;
+   /// `sections` at the top of the DM list, above the DMs no section holds, each under a header
+   /// that sends `press` to its tag. Desktop only, and x86-64 Linux only for now.
+   add-dm-sections: func(sections: list<dm-section>) -> result<dm-sections, ui-error>;
    /// Draws the `http` or `https` picture at `url` in place of a server folder's grid of server
    /// icons while the folder is collapsed, until the result is dropped. `folder` is the folder's
    /// id from the user's `guild_folders` settings. The latest picture set for a folder shows, and
@@ -471,4 +496,22 @@ interface menu-handler {
    /// A press on a menu row added with `add-menu-action`, on the thing the menu is on. `child` is
    /// the index of the submenu row pressed, if one was.
    on-menu-action: async func(tag: u32, child: option<u32>, target: menu-target, id: snowflake);
+}
+
+/// The handlers for rows in the menus on DMs, apart from `menu-handler` so a plugin built before
+/// they existed still loads.
+interface dm-menu-handler {
+   use types.{snowflake};
+   use ui.{choice};
+
+   /// Whether `conditional` menu row `tag` shows for the DM or group DM `channel`, asked as its
+   /// menu opens.
+   dm-menu-action-visible: func(tag: u32, channel: snowflake) -> bool;
+   /// The rows of `tag`'s submenu for `channel`, asked as the submenu opens. The rows registered
+   /// with `add-dm-menu-action` are kept when this answers an empty list, or a list of another
+   /// length.
+   dm-menu-children: func(tag: u32, channel: snowflake) -> list<choice>;
+   /// A press on a row added with `add-dm-menu-action`, on the DM or group DM `channel`. `child`
+   /// is the index of the submenu row pressed, if one was.
+   on-dm-menu-action: async func(tag: u32, child: option<u32>, channel: snowflake);
 }

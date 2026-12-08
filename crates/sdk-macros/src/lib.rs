@@ -453,6 +453,50 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
          },
       },
       Handler {
+         export:  "dm-menu-handler",
+         grant:   None,
+         methods: &["dm_menu_action_visible", "dm_menu_children", "dm_menu_action"],
+         items:   quote! {
+            /// Whether a `conditional` DM menu row shows for the DM or group
+            /// DM `channel` the menu is on.
+            fn dm_menu_action_visible(_tag: Tag, _channel: u64) -> bool {
+               true
+            }
+
+            /// The rows of a DM menu row's submenu for `channel`, asked as it
+            /// opens. An empty list keeps the rows the plugin registered.
+            fn dm_menu_children(_tag: Tag, _channel: u64) -> Vec<#imports::ui::Choice> {
+               Vec::new()
+            }
+
+            /// A press on a row added with `add_dm_menu_action`, on the DM or
+            /// group DM `channel`.
+            async fn dm_menu_action(_tag: Tag, _child: Option<u32>, _channel: u64) {}
+         },
+         forward: quote! {
+            impl #handlers::dm_menu_handler::Guest for SunbirdExports {
+               fn dm_menu_action_visible(tag: u32, channel: u64) -> bool {
+                  Tag::try_from(tag)
+                     .is_ok_and(|tag| <#ty as Plugin>::dm_menu_action_visible(tag, channel))
+               }
+
+               fn dm_menu_children(tag: u32, channel: u64) -> Vec<#imports::ui::Choice> {
+                  Tag::try_from(tag).map_or_else(
+                     |_| Vec::new(),
+                     |tag| <#ty as Plugin>::dm_menu_children(tag, channel),
+                  )
+               }
+
+               async fn on_dm_menu_action(tag: u32, child: Option<u32>, channel: u64) {
+                  let Ok(tag) = Tag::try_from(tag) else {
+                     return;
+                  };
+                  <#ty as Plugin>::dm_menu_action(tag, child, channel).await;
+               }
+            }
+         },
+      },
+      Handler {
          export:  "gif-handler",
          grant:   None,
          methods: &["gif_action"],

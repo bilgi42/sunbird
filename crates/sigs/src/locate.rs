@@ -24,6 +24,8 @@ pub mod counts;
 #[cfg(desktop_locators)]
 pub mod dismiss_stack;
 #[cfg(desktop_locators)]
+pub mod dm_list;
+#[cfg(desktop_locators)]
 pub mod fields;
 #[cfg(desktop_locators)]
 pub mod favorite_media;
@@ -1499,6 +1501,45 @@ pub const LOCATORS: &[Locator] = &[
             found.folder_id,
             found.layout,
             id,
+         ))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "dm list order",
+      families: DESKTOP,
+      run:      |ix| {
+         if !dm_list::supported(ix) {
+            return Ok("unsupported desktop target".to_owned());
+         }
+         let found = dm_list::dm_list(ix)?;
+         Ok(format!(
+            "ids {}, item {}, render {}, state {:#x} at self+{:#x} (top +{:#x}, list +{:#x})",
+            hookable(ix, found.ids)?,
+            hookable(ix, found.item)?,
+            hookable(ix, found.render)?,
+            found.state,
+            found.field,
+            found.top,
+            found.list
+         ))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "dm menus",
+      families: DESKTOP,
+      run:      |ix| {
+         if !dm_list::supported(ix) {
+            return Ok("unsupported desktop target".to_owned());
+         }
+         let item = menu::message_context_menu(ix)?.layout.size;
+         let user = menu::target_menus(ix, item)?.user;
+         let found = menu::dm_menus(ix, user)?;
+         Ok(format!(
+            "person menu channel at options+{:#x}, group {}",
+            found.channel,
+            hookable(ix, found.group)?
          ))
       },
    },

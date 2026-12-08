@@ -33,6 +33,7 @@ wasmtime::component::bindgen!({
       "sunbird:plugin/ui.action": crate::wasm::actions::Action,
       "sunbird:plugin/ui.completions": crate::wasm::completions::Completions,
       "sunbird:plugin/ui.decorator": crate::wasm::decorations::Decorator,
+      "sunbird:plugin/ui.dm-sections": crate::wasm::imports::DmSections,
       "sunbird:plugin/ui.gif-action": crate::wasm::actions::GifAction,
       "sunbird:plugin/ui.mounted": crate::wasm::imports::Mounted,
       "sunbird:plugin/ui.node": crate::wasm::imports::Node,

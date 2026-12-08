@@ -27,6 +27,8 @@ mod discord_pins;
 #[cfg(any(windows, target_os = "linux"))] mod discord_prompt;
 #[cfg(any(windows, target_os = "linux"))] mod discord_update;
 mod discord_version;
+#[cfg(all(target_os = "linux", x86_desktop))]
+mod dm_sections;
 mod edge_scroll;
 mod double_click;
 mod emoji;
@@ -490,6 +492,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("server_tooltip", || server_tooltip::install(&image, &ix));
    feature("folder_icons", || folder_icons::install(&image, &ix));
    feature("server_list", || server_list::install(&image, &ix));
+   #[cfg(all(target_os = "linux", x86_desktop))]
+   feature("dm_sections", || dm_sections::install(&image, &ix));
    feature("avatar_viewer", || avatar_viewer::install(&image, &ix));
    #[cfg(x86_desktop)]
    feature("favorite_media", || favorite_media::install(&image, &ix));
@@ -912,6 +916,24 @@ impl Platform for Desktop {
       } else {
          Err(UiRefusal::NotFoundInThisBuild)
       }
+   }
+
+   #[cfg(all(target_os = "linux", x86_desktop))]
+   fn show_dm_sections(
+      &self,
+      id: u64,
+      sections: &[phoenix_runtime::DmSectionSpec],
+   ) -> Result<(), UiRefusal> {
+      if !dm_sections::ready() {
+         return Err(UiRefusal::NotFoundInThisBuild);
+      }
+      dm_sections::show(id, sections);
+      Ok(())
+   }
+
+   #[cfg(all(target_os = "linux", x86_desktop))]
+   fn remove_dm_sections(&self, id: u64) {
+      dm_sections::remove(id);
    }
 
    fn add_shortcut(&self, id: u64, mut shortcut: ShortcutSpec) -> Result<(), UiRefusal> {

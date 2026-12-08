@@ -49,6 +49,7 @@ use crate::{
    Chosen,
    Control,
    Decoration,
+   DmSectionSpec,
    Holding,
    IconSpec,
    MenuEntry,
@@ -2031,6 +2032,84 @@ impl Guest {
    }
 }
 
+/// A plugin's DM sections, and the ids their headers' presses come back as.
+pub struct DmSections {
+   id:      u64,
+   headers: Vec<PanelButtonId>,
+}
+
+impl Drop for DmSections {
+   fn drop(&mut self) {
+      let mut mounts = lock(&MOUNTS);
+      for header in &self.headers {
+         mounts.remove(&header.id);
+      }
+      drop(mounts);
+      if let Some(platform) = crate::platform() {
+         platform.remove_dm_sections(self.id);
+      }
+   }
+}
+
+impl Guest {
+   /// Draws DM sections `held` as `sections`. Headers keep their ids across
+   /// redraws by tag, like a user panel's buttons.
+   fn show_dm_sections(
+      &mut self,
+      held: &Resource<DmSections>,
+      sections: Vec<ui::DmSection>,
+   ) -> Result<(), ui::UiError> {
+      let platform = crate::platform().ok_or(ui::UiError::NotOnThisPlatform)?;
+      let current = self.table.get(held).map_err(|_| ui::UiError::Failed)?;
+      let (id, before) = (current.id, current.headers.clone());
+      let tags = sections.iter().map(|section| section.tag).collect::<Vec<_>>();
+      let ids = button_ids(&tags, &before, next_id);
+      let mut mounts = lock(&MOUNTS);
+      for &PanelButtonId { tag, id: header } in &ids {
+         mounts.insert(header, Mount {
+            session: self.session.clone(),
+            tag,
+         });
+      }
+      for header in &before {
+         if !ids.iter().any(|kept| kept.id == header.id) {
+            mounts.remove(&header.id);
+         }
+      }
+      drop(mounts);
+      let specs = sections
+         .into_iter()
+         .zip(&ids)
+         .map(|(section, header)| {
+            DmSectionSpec {
+               id:        header.id,
+               name:      section.name,
+               color:     section.color,
+               collapsed: section.collapsed,
+               channels:  section.channels,
+            }
+         })
+         .collect::<Vec<_>>();
+      if let Ok(current) = self.table.get_mut(held) {
+         current.headers = ids;
+      }
+      platform.show_dm_sections(id, &specs).map_err(refusal)
+   }
+}
+
+impl ui::HostDmSections for Guest {
+   fn update(&mut self, held: Resource<DmSections>, sections: Vec<ui::DmSection>) {
+      if let Err(err) = self.show_dm_sections(&held, sections) {
+         log::warn!("[{}] dm sections: {err:?}", self.plugin.name);
+      }
+   }
+
+   fn drop(&mut self, held: Resource<DmSections>) -> wasmtime::Result<()> {
+      self.table.delete(held)?;
+      Ok(())
+   }
+}
+
 impl ui::HostUserPanel for Guest {
    fn update(&mut self, held: Resource<UserPanel>, panel: Option<ui::Panel>) {
       self.show_user_panel(&held, panel);
@@ -2410,6 +2489,24 @@ impl ui::Host for Guest {
          .map_err(|_| ui::UiError::NotOnThisPlatform)
    }
 
+   fn add_dm_sections(
+      &mut self,
+      sections: Vec<ui::DmSection>,
+   ) -> Result<Resource<DmSections>, ui::UiError> {
+      let held = self
+         .table
+         .push(DmSections {
+            id:      next_id(),
+            headers: Vec::new(),
+         })
+         .map_err(|_| ui::UiError::Failed)?;
+      if let Err(err) = self.show_dm_sections(&held, sections) {
+         let _ = self.table.delete(held);
+         return Err(err);
+      }
+      Ok(held)
+   }
+
    fn add_user_panel(
       &mut self,
       panel: Option<ui::Panel>,
@@ -2557,6 +2654,14 @@ impl ui::Host for Guest {
       action: ui::MenuAction,
    ) -> Result<Resource<crate::wasm::actions::Action>, ui::UiError> {
       self.add_menu_row(tag, target, action)
+   }
+
+   fn add_dm_menu_action(
+      &mut self,
+      tag: u32,
+      action: ui::MenuAction,
+   ) -> Result<Resource<crate::wasm::actions::Action>, ui::UiError> {
+      self.add_dm_menu_row(tag, action)
    }
 
    fn add_gif_action(

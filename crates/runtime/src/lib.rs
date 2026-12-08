@@ -76,6 +76,7 @@ pub use platform::{
    Decoration,
    DialogSize,
    DialogSpec,
+   DmSectionSpec,
    Face,
    Gesture,
    Glyph,
